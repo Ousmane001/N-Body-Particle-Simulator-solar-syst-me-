@@ -9,6 +9,8 @@ namespace nbody {
 void direct_acceleration(const State& state, const Parameters& parameters, Acceleration& result);
 void pairwise_acceleration(const State& state, const Parameters& parameters, Acceleration& result,
                            std::size_t threads);
+void openmp_acceleration(const State& state, const Parameters& parameters, Acceleration& result,
+                         std::size_t threads);
 
 // Positions and velocities describe the same time after each full step.
 class CpuSimulation {

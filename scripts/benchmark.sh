@@ -10,6 +10,7 @@ Variants:
   cpu-naive             Engine/src/cpu/naive.cpp (AoS)
   cpu-coalesced-access  Engine/src/cpu/coalesced_access.cpp
   cpu-pairwise          Engine/src/cpu/pairwise.cpp
+  cpu-openmp            Engine/src/cpu/openmp.cpp (--threads N)
   gpu-naive             Engine/src/gpu/naive.cu (AoS)
   gpu-coalesced-access  Engine/src/gpu/coalesced_access.cu
   gpu-optim             Engine/src/gpu/optim.cu
@@ -70,7 +71,7 @@ case "$variant" in
     cpu-coalesced-access)
         target=nbody_cpu
         ;;
-    cpu-naive|cpu-pairwise|gpu-naive|gpu-coalesced-access|gpu-optim|gpu-advanced-optim|gpu-pairwise|gpu-pairwise-tiled)
+    cpu-naive|cpu-pairwise|cpu-openmp|gpu-naive|gpu-coalesced-access|gpu-optim|gpu-advanced-optim|gpu-pairwise|gpu-pairwise-tiled)
         target="nbody_${variant//-/_}"
         ;;
     *)
