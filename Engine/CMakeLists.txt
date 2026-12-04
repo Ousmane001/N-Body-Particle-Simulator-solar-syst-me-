@@ -42,7 +42,18 @@ target_link_libraries(nbody_cpu_openmp PRIVATE nbody_simulation)
 if(OpenMP_CXX_FOUND)
     target_link_libraries(nbody_cpu_openmp PRIVATE OpenMP::OpenMP_CXX)
 else()
-    message(WARNING "OpenMP not found; nbody_cpu_openmp will run single-threaded.")
+    message(WARNING
+        "OpenMP not found — nbody_cpu_openmp will run single-threaded.\n"
+        "  GCC/Linux:   sudo apt install libomp-dev   (or equivalent)\n"
+        "  Clang/macOS: brew install libomp\n"
+        "  macOS hint:  re-run cmake with:\n"
+        "    -DOpenMP_CXX_FLAGS='-Xpreprocessor -fopenmp'\n"
+        "    -DOpenMP_CXX_LIB_NAMES=omp\n"
+        "    -DOpenMP_omp_LIBRARY=$(brew --prefix libomp)/lib/libomp.dylib")
+    # Without -fopenmp the compiler may warn about unknown #pragma omp directives.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(nbody_cpu_openmp PRIVATE -Wno-unknown-pragmas)
+    endif()
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
