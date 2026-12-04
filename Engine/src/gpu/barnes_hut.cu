@@ -152,11 +152,19 @@ __global__ void reduce_bbox(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Build octree kernel
-// Each body tries to insert itself into the tree rooted at node `root`.
-// children[8*node + oct] starts as -1 (empty).
-// CAS is used to claim empty child slots atomically.
-// When two bodies land in the same leaf, one inserts a new internal node.
+// 2. Build octree kernel — warp-serialized insertion.
+//
+// Root cause of the original hang: when two threads in the SAME warp both
+// target the same tree slot, one sets it to -2 (locked) and the other spins
+// on it.  With lockstep SIMT execution the lock-holder cannot advance past
+// the while-loop reconvergence point while the spinner is still inside it —
+// classic intra-warp deadlock.  On Volta+ (independent thread scheduling)
+// the compiler can still serialize divergent paths at implicit reconvergence
+// points, reproducing the same stall.
+//
+// Fix: within each warp only ONE lane is active at a time during insertion.
+// Any spin in that lone active thread waits on a lock held by a thread in a
+// *different* warp, so it always makes progress.
 // ---------------------------------------------------------------------------
 __global__ void build_tree(
     const double* __restrict__ x,
@@ -173,83 +181,97 @@ __global__ void build_tree(
     double root_cx, double root_cy, double root_cz,  // root node center
     double root_half                                  // half-width of root cell
 ) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= N) return;
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= N) return;
 
-    // Store body position (bodies occupy slots [0, N)).
-    node_x[i]    = x[i];
-    node_y[i]    = y[i];
-    node_z[i]    = z[i];
-    node_mass[i] = 0.0; // mass filled in by summarize kernel
+    // Store body position in parallel across all threads.
+    node_x[tid]    = x[tid];
+    node_y[tid]    = y[tid];
+    node_z[tid]    = z[tid];
+    node_mass[tid] = 0.0;
 
-    const int root = N; // internal nodes start at index N
+    const int lane            = threadIdx.x & 31;
+    const int warp_body_start = tid - lane;   // first body index in this warp
 
-    // Insert body i into the tree.
-    int   node  = root;
-    double cx   = root_cx, cy = root_cy, cz = root_cz;
-    double half = root_half;
+    // Each warp processes its 32 bodies one at a time (l == active lane).
+    // The 31 idle lanes hit `continue` and are masked off, so only one thread
+    // per warp is ever inside the spin / CAS logic simultaneously.
+    for (int l = 0; l < 32 && (warp_body_start + l) < N; ++l) {
+        if (lane != l) continue;
 
-    for (int depth = 0; depth < MAX_DEPTH; ++depth) {
-        half *= 0.5;
-        // Determine octant of body i relative to current node center.
-        const int oct = ((x[i] > cx) ? 1 : 0)
-                      | ((y[i] > cy) ? 2 : 0)
-                      | ((z[i] > cz) ? 4 : 0);
-        // Update center for child octant.
-        cx += (oct & 1) ? half : -half;
-        cy += (oct & 2) ? half : -half;
-        cz += (oct & 4) ? half : -half;
+        const int i    = warp_body_start + l;
+        const int root = N;
 
-        int* slot = &children[8 * node + oct];
-        int  child = *slot;
+        int    node = root;
+        double cx   = root_cx, cy = root_cy, cz = root_cz;
+        double half = root_half;
 
-        // Spin on locked slot.
-        while (child == -2) child = *slot;
+        for (int depth = 0; depth < MAX_DEPTH; ++depth) {
+            half *= 0.5;
 
-        if (child == -1) {
-            // Empty slot: try to place body here (leaf).
-            if (atomicCAS(slot, -1, i) == -1) return; // success
-            child = *slot; // read back what won the race
-        }
+            const int oct = ((x[i] > cx) ? 1 : 0)
+                          | ((y[i] > cy) ? 2 : 0)
+                          | ((z[i] > cz) ? 4 : 0);
+            cx += (oct & 1) ? half : -half;
+            cy += (oct & 2) ? half : -half;
+            cz += (oct & 4) ? half : -half;
 
-        if (child >= N) {
-            // child is an internal node — descend.
-            node = child;
-            continue;
-        }
+            int* slot  = &children[8 * node + oct];
 
-        // child is another body — need to subdivide.
-        // Lock the slot while we insert a new internal node.
-        if (atomicCAS(slot, child, -2) != child) {
-            // Lost the lock; restart from root.
-            node = root; cx = root_cx; cy = root_cy; cz = root_cz; half = root_half;
-            continue;
-        }
+            // atomicAdd(slot,0) is an atomic no-op read — guaranteed to fetch
+            // the current value from memory regardless of compiler optimisation.
+            int child = atomicAdd(slot, 0);
 
-        // Allocate a new internal node.
-        int new_node = atomicAdd(next_node, 1) + N;
-        if (new_node >= max_nodes) {
-            // Out of tree memory; signal error by writing -3.
-            atomicExch(slot, -3);
-            return;
-        }
+            // Spin until the slot is not locked (-2).
+            while (child == -2) child = atomicAdd(slot, 0);
 
-        // Initialize new internal node's children to -1.
-        for (int k = 0; k < 8; ++k) children[8 * new_node + k] = -1;
+            if (child == -1) {
+                if (atomicCAS(slot, -1, i) == -1) break; // inserted as leaf
+                // CAS lost: re-read and spin again — slot may now be -2
+                // (another thread grabbed the lock).  Without this spin, child
+                // could be -2, causing atomicCAS(slot,-2,-2) to trivially
+                // "succeed" and two threads to both believe they own the lock.
+                child = atomicAdd(slot, 0);
+                while (child == -2) child = atomicAdd(slot, 0);
+            }
 
-        // Place the displaced body (child) into the new internal node.
-        {
+            if (child >= N) {
+                node = child;
+                continue;
+            }
+
+            // Another body in this slot: subdivide.
+            if (atomicCAS(slot, child, -2) != child) {
+                // Lost the race; restart from root with a fresh depth counter.
+                node  = root;
+                cx    = root_cx; cy = root_cy; cz = root_cz;
+                half  = root_half;
+                depth = -1;   // depth++ on next iteration makes it 0
+                continue;
+            }
+
+            // Allocate a new internal node.
+            const int new_node = atomicAdd(next_node, 1) + N;
+            if (new_node >= max_nodes) {
+                atomicExch(slot, -3);  // signal OOM to host
+                break;
+            }
+
+            // Initialize the new node's children to empty.
+            for (int k = 0; k < 8; ++k) children[8 * new_node + k] = -1;
+
+            // Place the displaced body into the new node.
             const int coct = ((node_x[child] > cx) ? 1 : 0)
                            | ((node_y[child] > cy) ? 2 : 0)
                            | ((node_z[child] > cz) ? 4 : 0);
             children[8 * new_node + coct] = child;
+
+            // Ensure children writes are visible before publishing new_node.
+            __threadfence();
+            atomicExch(slot, new_node);
+
+            node = new_node;
         }
-
-        // Unlock by writing the new internal node index.
-        atomicExch(slot, new_node);
-
-        // Continue inserting body i from the new internal node.
-        node = new_node;
     }
 }
 
