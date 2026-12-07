@@ -119,15 +119,15 @@ The benchmark script builds and runs the selected variant on `cluster`.
 These examples use the same body count and number of steps.
 
 ```sh
-scripts/benchmark.sh cpu-naive --count 1024 --steps 20
-scripts/benchmark.sh cpu-coalesced-access --count 1024 --steps 20
-scripts/benchmark.sh cpu-pairwise --count 1024 --steps 20 --threads 4
-scripts/benchmark.sh gpu-naive --count 1024 --steps 20
-scripts/benchmark.sh gpu-coalesced-access --count 1024 --steps 20
-scripts/benchmark.sh gpu-optim --count 1024 --steps 20
-scripts/benchmark.sh gpu-advanced-optim --count 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise --count 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise-tiled --count 1024 --steps 20
+scripts/benchmark.sh cpu-naive --body 1024 --steps 20
+scripts/benchmark.sh cpu-coalesced-access --body 1024 --steps 20
+scripts/benchmark.sh cpu-pairwise --body 1024 --steps 20 --threads 4
+scripts/benchmark.sh gpu-naive --body 1024 --steps 20
+scripts/benchmark.sh gpu-coalesced-access --body 1024 --steps 20
+scripts/benchmark.sh gpu-optim --body 1024 --steps 20
+scripts/benchmark.sh gpu-advanced-optim --body 1024 --steps 20
+scripts/benchmark.sh gpu-pairwise --body 1024 --steps 20
+scripts/benchmark.sh gpu-pairwise-tiled --body 1024 --steps 20
 ```
 
 - `cpu-naive` and `gpu-naive` are the direct AoS baselines with one `Body` object per particle. In both cases, the CPU advances the simulation.

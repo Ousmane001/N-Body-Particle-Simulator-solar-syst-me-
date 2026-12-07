@@ -51,6 +51,8 @@ int main(int argc, char** argv) {
     try {
 #if defined(NBODY_CPU_PAIRWISE) || defined(NBODY_CPU_OPENMP)
         const auto options = parse_options(argc, argv, gpu, true);
+#elif defined(NBODY_GPU_PAIRWISE_TILED)
+        const auto options = parse_options(argc, argv, gpu, false, pairwise_default_tile_size);
 #else
         const auto options = parse_options(argc, argv, gpu);
 #endif
@@ -58,9 +60,13 @@ int main(int argc, char** argv) {
 #ifdef NBODY_GPU_FORCE_VARIANT
         // The CPU advances time and calls the GPU whenever it needs new accelerations.
         CpuSimulation simulation(std::move(initial.state), options.physics,
-            [block_size = options.block_size](const State& state, const Parameters& physics, Acceleration& result) {
+            [&options](const State& state, const Parameters& physics, Acceleration& result) {
                 const ForceLog log;
-                gpu_direct_acceleration(state, physics, result, static_cast<int>(block_size));
+#ifdef NBODY_GPU_PAIRWISE_TILED
+                gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size), options.tile_size);
+#else
+                gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size));
+#endif
             });
 #else
         const auto initial_compute_start = Clock::now();

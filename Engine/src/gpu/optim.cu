@@ -634,9 +634,10 @@ private:
 int main(int argc, char** argv) {
     using namespace nbody;
     try {
-        const auto options = parse_options(argc, argv, true);
+        const auto options = parse_options(argc, argv, true, false, KernelConfig{}.tile_size);
         KernelConfig config;
         config.block_size = options.block_size;
+        config.tile_size = options.tile_size;
 
         const auto initial = make_initial_conditions(options.initial, options.physics);
         EnergyReport report(diagnostics(initial.state, options.physics).total_energy());

@@ -59,7 +59,7 @@ printf 'variant,nbodies,steps,compute_seconds,interactions_per_second\n'
 for variant in "${variant_list[@]}"; do
     for N in "${count_list[@]}"; do
         # Build extra args per variant type.
-        run_args=(--count "$N" --steps "$STEPS" --json)
+        run_args=(--body "$N" --steps "$STEPS" --json)
 
         case "$variant" in
             cpu-openmp|cpu-pairwise)

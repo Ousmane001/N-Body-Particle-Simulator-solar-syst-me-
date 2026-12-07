@@ -12,4 +12,8 @@ void gpu_direct_acceleration(
     int threads_per_block
 );
 
+inline constexpr unsigned int pairwise_default_tile_size = 16;
+void gpu_direct_acceleration(const State& state, const Parameters& parameters,
+                             Acceleration& acceleration, int threads_per_block, unsigned int tile_size);
+
 } // namespace nbody

@@ -667,12 +667,12 @@ int main(int argc, char** argv) {
     using namespace nbody;
 
     try {
-        const auto options = parse_options(argc, argv, true);
+        const auto options = parse_options(argc, argv, true, false, KernelConfig{}.tile_size);
 
         // Configure the CUDA kernel.
         KernelConfig config;
         config.block_size = options.block_size;
-        config.tile_size = 256;
+        config.tile_size = options.tile_size;
 
         // Build initial conditions.
         const auto initial =

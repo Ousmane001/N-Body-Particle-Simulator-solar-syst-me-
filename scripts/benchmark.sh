@@ -4,34 +4,24 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/benchmark.sh <variant> [options]
+Usage: scripts/benchmark.sh <cpu|gpu> <algorithm> [--tiles] [--blocks] [--threads N] [--dry-run]
+       scripts/benchmark.sh <variant> [engine options]
 
-Variants:
-  cpu-naive             Engine/src/cpu/naive.cpp (AoS)
-  cpu-coalesced-access  Engine/src/cpu/coalesced_access.cpp
-  cpu-pairwise          Engine/src/cpu/pairwise.cpp
-  cpu-openmp            Engine/src/cpu/openmp.cpp (--threads N)
-  gpu-naive             Engine/src/gpu/naive.cu (AoS)
-  gpu-coalesced-access  Engine/src/gpu/coalesced_access.cu
-  gpu-optim             Engine/src/gpu/optim.cu
-  gpu-advanced-optim    Engine/src/gpu/advanced_optim.cu
-  gpu-pairwise          Engine/src/gpu/pairwise.cu
-  gpu-pairwise-tiled    Engine/src/gpu/pairwise_tiled.cu
+CPU algorithms: naive, coalesced-access, pairwise, openmp
+GPU algorithms: naive, coalesced-access, optim, advanced-optim, pairwise, pairwise-tiled
 
-GPU variants require the CUDA toolkit and an NVIDIA GPU.
-All benchmarks use the cluster scenario.
+The first form runs 1k, 10k, 50k and 100k bodies for 100 and 1000 steps.
+It checks energy every 10 and 100 steps, respectively.
+  --tiles       Try tile sizes 8, 16 and 32 (GPU optim, advanced-optim, pairwise-tiled).
+  --blocks      Try 256, 512 and 1024 threads per block. 2048 exceeds the CUDA limit.
+  --threads N   Set CPU threads for pairwise and openmp (default: 1).
+  --dry-run     List the result files without building or running the engine.
 
-Options passed to the engine:
-  --count N             default: 1000
-  --steps N             default: 20
-  --dt X               default: 0.001
-  --energy-every K      default: 0 (start and end only)
-  --max-energy-drift X  optional relative limit, e.g. 0.001 for 0.1%
-  --block-size N        GPU threads per block, default: 256
-  --threads N           CPU threads for cpu-pairwise, default: 1
-
-Each run replaces results/<variant>.json. A run over the energy limit
-still updates the summary and exits with status 2.
+Sweeps save one JSON file per setting in results/. All runs use the cluster scenario.
+For a single run, use for example:
+  scripts/benchmark.sh cpu-naive --body 1000 --steps 20
+Single runs replace results/<variant>.json and also accept --dt, --energy-every,
+--max-energy-drift, --block-size, --tile-size and --threads where supported.
 EOF
 }
 
@@ -48,29 +38,20 @@ done
 
 variant=$1
 shift
-for argument in "$@"; do
-    case "$argument" in
-        --scenario|--scenario=*|--galaxies|--galaxies=*)
-            printf 'Unsupported option %s. Benchmarks use the cluster scenario.\n' "${argument%%=*}" >&2
-            exit 1
-            ;;
-    esac
-done
+sweep=false
+if [[ "$variant" == cpu || "$variant" == gpu ]]; then
+    [[ $# -gt 0 ]] || { usage >&2; exit 1; }
+    sweep=true
+    variant="$variant-$1"
+    shift
+fi
 case "$variant" in
-    cpu-naive-aos|gpu-naive-aos)
-        variant="${variant%-aos}"
-        ;;
-    cpu-optim)
-        variant=cpu-coalesced-access
-        ;;
-    gpu-advanced_optim)
-        variant=gpu-advanced-optim
-        ;;
+    cpu-naive-aos|gpu-naive-aos) variant="${variant%-aos}" ;;
+    cpu-optim) variant=cpu-coalesced-access ;;
+    gpu-advanced_optim) variant=gpu-advanced-optim ;;
 esac
 case "$variant" in
-    cpu-coalesced-access)
-        target=nbody_cpu
-        ;;
+    cpu-coalesced-access) target=nbody_cpu ;;
     cpu-naive|cpu-pairwise|cpu-openmp|gpu-naive|gpu-coalesced-access|gpu-optim|gpu-advanced-optim|gpu-pairwise|gpu-pairwise-tiled)
         target="nbody_${variant//-/_}"
         ;;
@@ -80,30 +61,106 @@ case "$variant" in
         ;;
 esac
 
+blocks=(none)
+tiles=(none)
+threaded=false
+threads=1
+dry_run=false
+case "$variant" in
+    gpu-*) blocks=(256) ;;
+    cpu-pairwise|cpu-openmp) threaded=true ;;
+esac
+case "$variant" in
+    gpu-optim|gpu-advanced-optim) tiles=(256) ;;
+    gpu-pairwise-tiled) tiles=(16) ;;
+esac
+
+if "$sweep"; then
+    while (($#)); do
+        case "$1" in
+            --tiles)
+                [[ "${tiles[0]}" != none ]] || { echo "This algorithm has no tile size option." >&2; exit 1; }
+                tiles=(8 16 32) ;;
+            --blocks)
+                [[ "$variant" == gpu-* ]] || { echo "--blocks needs a GPU algorithm." >&2; exit 1; }
+                echo "Skipping block size 2048. CUDA allows up to 1024 threads per block." >&2
+                blocks=(256 512 1024) ;;
+            --threads)
+                if ! "$threaded" || [[ ! "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
+                    echo "--threads needs CPU pairwise or openmp and a positive thread count." >&2
+                    exit 1
+                fi
+                threads=$2
+                shift ;;
+            --dry-run) dry_run=true ;;
+            *) printf 'Unknown sweep option: %s\n' "$1" >&2; exit 1 ;;
+        esac
+        shift
+    done
+else
+    for argument in "$@"; do
+        case "$argument" in
+            --scenario|--scenario=*|--galaxies|--galaxies=*)
+                echo "Benchmarks use the cluster scenario." >&2
+                exit 1 ;;
+        esac
+    done
+fi
+
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-engine_dir="$project_dir/Engine"
 build_dir="$project_dir/build"
 results_dir="$project_dir/results"
 
-(
-    cmake -S "$engine_dir" -B "$build_dir"
-    cmake --build "$build_dir" --config Release --target "$target" --parallel
-) >&2
-
-mkdir -p -- "$results_dir"
-result="$results_dir/${variant}.json"
-# We write to a temporary file so a crash leaves the previous JSON in place.
-temporary_file=$(mktemp "$results_dir/.${variant}-XXXXXX")
-trap 'rm -f -- "$temporary_file"' EXIT
-
-status=0
-"$build_dir/$target" --scenario cluster --steps 20 "$@" --json > "$temporary_file" || status=$?
-# Exit 2 still has a complete report, even though the energy check failed.
-if ((status != 0 && status != 2)); then
-    exit "$status"
+if ! "$dry_run"; then
+    cmake -S "$project_dir/Engine" -B "$build_dir" >&2
+    cmake --build "$build_dir" --config Release --target "$target" --parallel >&2
+    mkdir -p -- "$results_dir"
 fi
 
-mv -- "$temporary_file" "$result"
-cat -- "$result"
-printf 'Results saved in -> results/%s\n' "${result##*/}"
-exit "$status"
+run_benchmark() (
+    local name=$1 status=0 temporary_file
+    shift
+    if "$dry_run"; then
+        printf 'results/%s.json\n' "$name"
+        return
+    fi
+
+    # Keep the old result if the engine fails before writing a report.
+    temporary_file=$(mktemp "$results_dir/.$name-XXXXXX") || return
+    trap 'rm -f -- "$temporary_file"' EXIT
+    "$build_dir/$target" --scenario cluster "$@" --json > "$temporary_file" || status=$?
+    # Exit 2 still has a report, but the energy drift is over the limit.
+    ((status == 0 || status == 2)) || return "$status"
+    mv -- "$temporary_file" "$results_dir/$name.json" || return
+    if ! "$sweep"; then cat -- "$results_dir/$name.json" || return; fi
+    printf 'Results saved in results/%s.json\n' "$name"
+    return "$status"
+)
+
+if ! "$sweep"; then
+    run_benchmark "$variant" --steps 20 "$@"
+    exit
+fi
+
+exit_status=0
+for bodies in 1000 10000 50000 100000; do
+    for steps in 100 1000; do
+        energy_every=$((steps / 10))
+        for tile in "${tiles[@]}"; do
+            for block in "${blocks[@]}"; do
+                name="$variant-n$bodies-s$steps-e$energy_every"
+                args=(--body "$bodies" --steps "$steps" --energy-every "$energy_every")
+                if [[ "$tile" != none ]]; then args+=(--tile-size "$tile"); name+="-tile$tile"; fi
+                if [[ "$block" != none ]]; then args+=(--block-size "$block"); name+="-block$block"; fi
+                if "$threaded"; then args+=(--threads "$threads"); name+="-threads$threads"; fi
+                run_benchmark "$name" "${args[@]}" || {
+                    status=$?
+                    printf 'Run failed (%s): %s\n' "$status" "$name" >&2
+                    ((status < 128)) || exit "$status"
+                    exit_status=1
+                }
+            done
+        done
+    done
+done
+exit "$exit_status"

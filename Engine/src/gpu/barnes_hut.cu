@@ -11,7 +11,7 @@
 //   6. Integrate: leapfrog kick-drift-kick on GPU.
 //
 // This file is a STANDALONE executable (has its own main()) — no runner.
-// To benchmark it, run directly: ./nbody_gpu_barnes_hut --steps N --count M
+// To benchmark it, run directly: ./nbody_gpu_barnes_hut --steps N --body M
 //
 // BUILD (not wired into CMakeLists by default — add manually when ready):
 //   nvcc -std=c++17 -O3 -arch=sm_70 barnes_hut.cu \

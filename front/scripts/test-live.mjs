@@ -11,7 +11,7 @@ async function until(predicate, timeout = 5000) {
   while (!predicate()) { assert.ok(Date.now() < end, 'Timed out waiting for live data'); await wait(10) }
 }
 for (const [scenario, count, groups] of [['binary', 2, 1], ['solar', 9, 0], ['cluster', 64, 1], ['galaxy', 64, 1], ['merger', 65, 3]]) {
-  const output = execFileSync(binary, ['--scenario', scenario, '--count', String(count), '--galaxies', '3'], { input: 'step 3\nstep 2\nquit\n', encoding: 'utf8', timeout: 10000 })
+  const output = execFileSync(binary, ['--scenario', scenario, '--body', String(count), '--galaxies', '3'], { input: 'step 3\nstep 2\nquit\n', encoding: 'utf8', timeout: 10000 })
   const messages = output.trim().split('\n').map((line) => JSON.parse(line))
   assert.deepEqual(messages.map((m) => m.type), ['ready', 'state', 'state'])
   assert.equal(messages[0].count, count)
