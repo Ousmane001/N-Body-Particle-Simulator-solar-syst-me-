@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
         CpuSimulation simulation(std::move(initial.state), options.physics,
             [&options](const State& state, const Parameters& physics, Acceleration& result) {
                 const ForceLog log;
-#ifdef NBODY_GPU_PAIRWISE_TILED
+#ifdef NBODY_GPU_PAIRWISE_TILED || defined(NBODY_GPU_ADVANCED_OPTIM)
                 gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size), options.tile_size);
 #else
                 gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size));

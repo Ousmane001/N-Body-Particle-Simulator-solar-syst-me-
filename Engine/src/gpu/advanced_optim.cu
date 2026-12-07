@@ -875,9 +875,7 @@ __global__ void calculate_acceleration_tiled_reduction(
         __syncthreads();
 
         // Compute partial accelerations.
-        for (unsigned int k = tid;
-             k < tile_size;
-             k += blockDim.x)
+        for (unsigned int k = tid; k < tile_size; k += blockDim.x)
         {
             const unsigned int j = base + k;
 
@@ -920,9 +918,7 @@ __global__ void calculate_acceleration_tiled_reduction(
     __syncthreads();
 
     // Tree reduction.
-    for (unsigned int stride = blockDim.x / 2;
-         stride > 0;
-         stride /= 2)
+    for (unsigned int stride = blockDim.x / 2; stride > 0; stride /= 2)
     {
         if (tid < stride) {
             rx[tid] += rx[tid + stride];
@@ -956,7 +952,8 @@ void gpu_direct_acceleration(
     const State& state,
     const Parameters& parameters,
     Acceleration& acceleration,
-    int threads_per_block)
+    int threads_per_block,
+    int tile_size)
 {
     state.validate();
     parameters.validate();
@@ -991,10 +988,6 @@ void gpu_direct_acceleration(
     // Tile size must be supplied by the script.
     // Replace this with the value received through your
     // existing configuration/benchmark mechanism.
-    const unsigned int tile_size = /* SCRIPT_TILE_SIZE */;
-
-    if (tile_size == 0)
-        throw std::invalid_argument("Tile size must be positive");
 
     // Allocate GPU memory.
     auto d_x = device_buffer<double>(count);
@@ -1052,7 +1045,7 @@ void gpu_direct_acceleration(
             count,
             parameters.gravitational_constant,
             parameters.softening * parameters.softening,
-            tile_size
+            static_cast<unsigned int>(tile_size)
         );
 
     check_cuda(cudaGetLastError(), "Launch tiled acceleration kernel");
