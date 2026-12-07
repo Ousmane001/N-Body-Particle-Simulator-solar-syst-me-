@@ -953,7 +953,7 @@ void gpu_direct_acceleration(
     const Parameters& parameters,
     Acceleration& acceleration,
     int threads_per_block,
-    int tile_size)
+    unsigned int tile_size)
 {
     state.validate();
     parameters.validate();
