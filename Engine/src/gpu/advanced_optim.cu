@@ -946,6 +946,21 @@ __global__ void calculate_acceleration_tiled_reduction(
 // 2. GPU acceleration function
 // ============================================================
 
+void gpu_direct_acceleration(
+    const State& state,
+    const Parameters& physics,
+    Acceleration& result,
+    int threads_per_block)
+{
+    gpu_direct_acceleration(
+        state,
+        physics,
+        result,
+        threads_per_block,
+        pairwise_default_tile_size
+    );
+}
+
 namespace nbody {
 
 void gpu_direct_acceleration(
