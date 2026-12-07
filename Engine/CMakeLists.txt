@@ -34,10 +34,33 @@ find_package(Threads REQUIRED)
 add_executable(nbody_cpu_pairwise src/main.cpp src/cpu/pairwise.cpp)
 target_compile_definitions(nbody_cpu_pairwise PRIVATE NBODY_CPU_PAIRWISE)
 target_link_libraries(nbody_cpu_pairwise PRIVATE nbody_simulation Threads::Threads)
+
+find_package(OpenMP)
+add_executable(nbody_cpu_openmp src/main.cpp src/cpu/openmp.cpp)
+target_compile_definitions(nbody_cpu_openmp PRIVATE NBODY_CPU_OPENMP)
+target_link_libraries(nbody_cpu_openmp PRIVATE nbody_simulation)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(nbody_cpu_openmp PRIVATE OpenMP::OpenMP_CXX)
+else()
+    message(WARNING
+        "OpenMP not found — nbody_cpu_openmp will run single-threaded.\n"
+        "  GCC/Linux:   sudo apt install libomp-dev   (or equivalent)\n"
+        "  Clang/macOS: brew install libomp\n"
+        "  macOS hint:  re-run cmake with:\n"
+        "    -DOpenMP_CXX_FLAGS='-Xpreprocessor -fopenmp'\n"
+        "    -DOpenMP_CXX_LIB_NAMES=omp\n"
+        "    -DOpenMP_omp_LIBRARY=$(brew --prefix libomp)/lib/libomp.dylib")
+    # Without -fopenmp the compiler may warn about unknown #pragma omp directives.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(nbody_cpu_openmp PRIVATE -Wno-unknown-pragmas)
+    endif()
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(nbody_cpu PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
     target_compile_options(nbody_cpu_naive PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
     target_compile_options(nbody_cpu_pairwise PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
+    target_compile_options(nbody_cpu_openmp PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
 
 include(CheckLanguage)
@@ -59,6 +82,9 @@ if(CMAKE_CUDA_COMPILER)
         # This main is used for CUDA variants that only calculate forces.
         add_library("${target}_runner" STATIC src/main.cpp)
         target_compile_definitions("${target}_runner" PRIVATE "NBODY_GPU_FORCE_VARIANT=\"gpu-${algo}\"")
+        if(variant STREQUAL "pairwise_tiled")
+            target_compile_definitions("${target}_runner" PRIVATE NBODY_GPU_PAIRWISE_TILED)
+        endif()
         target_link_libraries("${target}_runner" PUBLIC nbody_simulation)
         add_executable("${target}" "src/gpu/${variant}.cu")
         target_link_libraries("${target}" PRIVATE "${target}_runner")

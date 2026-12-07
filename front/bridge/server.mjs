@@ -51,7 +51,7 @@ export function createLiveServer({ binary = executable, port = 8787 } = {}) {
     stopChild(); session++; options = next
     lastReady = null; lastState = null; lastError = null; stderr = ''; secondsPerStep = 0
     loading = true; publish(status())
-    const process = spawn(binary, ['--scenario', scenarios[next.scenario], '--count', String(next.count), '--galaxies', String(next.galaxies)], { stdio: ['pipe', 'pipe', 'pipe'] })
+    const process = spawn(binary, ['--scenario', scenarios[next.scenario], '--body', String(next.count), '--galaxies', String(next.galaxies)], { stdio: ['pipe', 'pipe', 'pipe'] })
     child = process
     process.on('error', (error) => { if (child === process) fail(`Could not start the CPU engine: ${error.message}`) })
     process.stdin.on('error', (error) => { if (child === process) fail(`CPU connection failed: ${error.message}`) })

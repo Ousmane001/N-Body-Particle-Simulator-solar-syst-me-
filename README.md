@@ -51,7 +51,7 @@ nvm install 24
 git clone https://github.com/Ousmane001/N-Body-Particle-Simulator-solar-syst-me-.git nbody-gpu
 cd nbody-gpu
 
-scripts/benchmark.sh cpu-naive --count 1024 --steps 20
+scripts/benchmark.sh cpu-naive --body 1024 --steps 20
 ```
 
 The script builds the AoS CPU baseline, runs the `cluster` scenario and
@@ -61,7 +61,7 @@ The pairwise CPU version calculates each pair once and can split the work
 across multiple threads. Its result goes to `results/cpu-pairwise.json`.
 
 ```sh
-scripts/benchmark.sh cpu-pairwise --count 1024 --steps 20 --threads 4
+scripts/benchmark.sh cpu-pairwise --body 1024 --steps 20 --threads 4
 ```
 
 For a manual build, the executables go into `build/`.
@@ -120,12 +120,12 @@ From the repository root, the CUDA runs use the same number of bodies and
 steps as the CPU run above.
 
 ```sh
-scripts/benchmark.sh gpu-naive --count 1024 --steps 20
-scripts/benchmark.sh gpu-coalesced-access --count 1024 --steps 20
-scripts/benchmark.sh gpu-optim --count 1024 --steps 20
-scripts/benchmark.sh gpu-advanced-optim --count 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise --count 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise-tiled --count 1024 --steps 20
+scripts/benchmark.sh gpu-naive --body 1024 --steps 20
+scripts/benchmark.sh gpu-coalesced-access --body 1024 --steps 20
+scripts/benchmark.sh gpu-optim --body 1024 --steps 20
+scripts/benchmark.sh gpu-advanced-optim --body 1024 --steps 20
+scripts/benchmark.sh gpu-pairwise --body 1024 --steps 20
+scripts/benchmark.sh gpu-pairwise-tiled --body 1024 --steps 20
 ```
 
 ## 5. Plot the results
@@ -148,6 +148,27 @@ The script saves one PNG per input in `results/plots/`. Each line joins the
 compute-only time and the time including transfers. CPU variants use shades
 of blue, and GPU variants use warmer colors. The y-axis scale is shared
 across the images from the same run.
+
+### Plot runtime as the number of bodies grows
+
+Keep the step count fixed and save each JSON before the next benchmark of
+that algorithm replaces it.
+
+```sh
+mkdir -p results/scaling
+for count in 1024 2048 4096; do
+  for algo in gpu-pairwise gpu-pairwise-tiled; do
+    scripts/benchmark.sh "$algo" --body "$count" --steps 50 &&
+      cp "results/$algo.json" "results/scaling/$algo-n$count-s50.json"
+  done
+done
+scripts/plot_benchmarks.py --x-axis nbodies results/scaling/*-s50.json
+```
+
+The script writes two PNGs in `results/plots/`, one for compute time and one
+for compute time with transfers. Each image has one curve per algorithm.
+Use `--x-axis steps` to vary the number of steps at a fixed body count.
+Repeat runs with the same settings to plot their median at each point.
 
 ## Project layout
 

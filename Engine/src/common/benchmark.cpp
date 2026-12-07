@@ -31,9 +31,10 @@ double number(const std::string& text) {
 }
 } // namespace
 
-Options parse_options(int argc, char** argv, bool gpu, bool parallel_cpu) {
+Options parse_options(int argc, char** argv, bool gpu, bool parallel_cpu, unsigned int default_tile_size) {
     Options options;
     if (gpu) options.block_size = 256;
+    options.tile_size = default_tile_size;
     bool count_set = false;
     bool energy_every_set = false;
     for (int i = 1; i < argc; ++i) {
@@ -44,7 +45,7 @@ Options parse_options(int argc, char** argv, bool gpu, bool parallel_cpu) {
             else std::cout << "Sequential CPU N-body simulation (C++17)\n";
             std::cout
                       << "  --scenario solar|binary|cluster|galaxy|merger\n"
-                      << "  --count N       default: solar 9, binary 2, others 1000\n"
+                      << "  --body N        number of bodies (default: solar 9, binary 2, others 1000)\n"
                       << "  --galaxies N    2 to 4, for merger\n"
                       << "  --dt X          fixed time step, default 0.001\n"
                       << "  --steps N       optional finite run with compute timing\n"
@@ -53,6 +54,8 @@ Options parse_options(int argc, char** argv, bool gpu, bool parallel_cpu) {
                       << "  --json          print the finite run summary as JSON\n";
             if (gpu) std::cout << "  --block-size N  threads per block, default 256; --steps is required.\n";
             else std::cout << "Without --steps: read 'step N' or 'quit' from stdin.\n";
+            if (default_tile_size != 0)
+                std::cout << "  --tile-size N   choose 8, 16, 32 or keep the default (" << default_tile_size << ")\n";
             if (parallel_cpu) std::cout << "  --threads N     CPU threads, default 1\n";
             std::exit(0);
         }
@@ -63,7 +66,7 @@ Options parse_options(int argc, char** argv, bool gpu, bool parallel_cpu) {
         if (++i == argc) throw std::invalid_argument("Missing value for " + name);
         const std::string value = argv[i];
         if (name == "--scenario") options.initial.scenario = value;
-        else if (name == "--count") {
+        else if (name == "--body") {
             const auto count = integer(value, name);
             if (count > 1000000) throw std::invalid_argument("Count exceeds 1000000.");
             options.initial.count = static_cast<std::size_t>(count); count_set = true;
@@ -83,6 +86,11 @@ Options parse_options(int argc, char** argv, bool gpu, bool parallel_cpu) {
             const auto threads = integer(value, name);
             if (threads > 1024) throw std::invalid_argument("Block size exceeds 1024.");
             options.block_size = static_cast<unsigned int>(threads);
+        } else if (name == "--tile-size" && default_tile_size != 0) {
+            const auto tile_size = integer(value, name);
+            if (tile_size != 8 && tile_size != 16 && tile_size != 32 && tile_size != default_tile_size)
+                throw std::invalid_argument("Invalid tile size. See --help for allowed values.");
+            options.tile_size = static_cast<unsigned int>(tile_size);
         } else if (name == "--threads" && parallel_cpu) {
             const auto threads = integer(value, name);
             if (threads > std::numeric_limits<std::size_t>::max())

@@ -119,15 +119,15 @@ The benchmark script builds and runs the selected variant on `cluster`.
 These examples use the same body count and number of steps.
 
 ```sh
-scripts/benchmark.sh cpu-naive --count 1024 --steps 20
-scripts/benchmark.sh cpu-coalesced-access --count 1024 --steps 20
-scripts/benchmark.sh cpu-pairwise --count 1024 --steps 20 --threads 4
-scripts/benchmark.sh gpu-naive --count 1024 --steps 20
-scripts/benchmark.sh gpu-coalesced-access --count 1024 --steps 20
-scripts/benchmark.sh gpu-optim --count 1024 --steps 20
-scripts/benchmark.sh gpu-advanced-optim --count 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise --count 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise-tiled --count 1024 --steps 20
+scripts/benchmark.sh cpu-naive --body 1024 --steps 20
+scripts/benchmark.sh cpu-coalesced-access --body 1024 --steps 20
+scripts/benchmark.sh cpu-pairwise --body 1024 --steps 20 --threads 4
+scripts/benchmark.sh gpu-naive --body 1024 --steps 20
+scripts/benchmark.sh gpu-coalesced-access --body 1024 --steps 20
+scripts/benchmark.sh gpu-optim --body 1024 --steps 20
+scripts/benchmark.sh gpu-advanced-optim --body 1024 --steps 20
+scripts/benchmark.sh gpu-pairwise --body 1024 --steps 20
+scripts/benchmark.sh gpu-pairwise-tiled --body 1024 --steps 20
 ```
 
 - `cpu-naive` and `gpu-naive` are the direct AoS baselines with one `Body` object per particle. In both cases, the CPU advances the simulation.
@@ -200,3 +200,8 @@ time and the time including transfers. The same y-axis scale is used across
 the images, and each algorithm has a fixed color. Plotting requires Python 3
 and gnuplot, available via `brew install gnuplot` on macOS or
 `sudo apt install gnuplot` on Debian/Ubuntu.
+
+To plot one curve per algorithm, use `--x-axis nbodies` with JSONs that
+share the same `steps`, or `--x-axis steps` with JSONs that share the same
+`nbodies`. This produces one image per timing metric.
+[Example commands](../README.md#plot-runtime-as-the-number-of-bodies-grows)
