@@ -4,6 +4,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
+
 Usage: scripts/benchmark.sh <cpu|gpu> <algorithm> [--tiles] [--blocks] [--threads N] [--dry-run]
        scripts/benchmark.sh <variant> [engine options]
 
@@ -17,11 +18,14 @@ It checks energy every 10 and 100 steps, respectively.
   --threads N   Set CPU threads for pairwise and openmp (default: 1).
   --dry-run     List the result files without building or running the engine.
 
-Sweeps save one JSON file per setting in results/. All runs use the cluster scenario.
+Sweeps save one JSON file per setting in results/.
+
 For a single run, use for example:
   scripts/benchmark.sh cpu-naive --body 1000 --steps 20
+
 Single runs replace results/<variant>.json and also accept --dt, --energy-every,
 --max-energy-drift, --block-size, --tile-size and --threads where supported.
+
 EOF
 }
 
