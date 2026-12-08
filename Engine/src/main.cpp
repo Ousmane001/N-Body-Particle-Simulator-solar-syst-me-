@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
     try {
 #if defined(NBODY_CPU_PAIRWISE) || defined(NBODY_CPU_OPENMP)
         const auto options = parse_options(argc, argv, gpu, true);
-#elif defined(NBODY_GPU_PAIRWISE_TILED)
+#elif defined(NBODY_GPU_PAIRWISE_TILED) || defined(NBODY_GPU_ADVANCED_OPTIM)
         const auto options = parse_options(argc, argv, gpu, false, pairwise_default_tile_size);
 #else
         const auto options = parse_options(argc, argv, gpu);
@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
         CpuSimulation simulation(std::move(initial.state), options.physics,
             [&options](const State& state, const Parameters& physics, Acceleration& result) {
                 const ForceLog log;
-#ifdef NBODY_GPU_PAIRWISE_TILED
+#if defined(NBODY_GPU_PAIRWISE_TILED) || defined(NBODY_GPU_ADVANCED_OPTIM)
                 gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size), options.tile_size);
 #else
                 gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size));
