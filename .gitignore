@@ -3,7 +3,6 @@
 /front/node_modules/
 /front/dist/
 /front/*.tsbuildinfo
-/results/
 /build/
 *.log
 *.zip

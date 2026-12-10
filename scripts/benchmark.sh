@@ -8,12 +8,14 @@ usage() {
 Usage: scripts/benchmark.sh <cpu|gpu> <algorithm> [--tiles] [--blocks] [--threads N] [--dry-run]
        scripts/benchmark.sh <variant> [engine options]
 
-CPU algorithms: naive, coalesced-access, pairwise, openmp
-GPU algorithms: naive, coalesced-access, optim, advanced-optim, pairwise, pairwise-tiled
+CPU algorithms: naive, separate-arrays, pairwise, openmp
+GPU algorithms: naive, separate-arrays, coalesced-tiled, tiled-configurable, tiled-resident,
+                block-reduction, pairwise, pairwise-tiled, warp-shuffle, barnes-hut
 
-The first form runs 1k, 10k, 50k and 100k bodies for 100 and 1000 steps.
-It checks energy every 10 and 100 steps, respectively.
-  --tiles       Try tile sizes 8, 16 and 32 (GPU optim, advanced-optim, pairwise-tiled).
+The first form runs 1k, 10k, 50k and 100k bodies for 10 and 50 steps.
+It checks energy every 1 and 5 steps, respectively.
+  --tiles       Try tile sizes 8, 16 and 32 (GPU tiled-configurable, tiled-resident,
+                block-reduction and pairwise-tiled).
   --blocks      Try 256, 512 and 1024 threads per block. 2048 exceeds the CUDA limit.
   --threads N   Set CPU threads for pairwise and openmp (default: 1).
   --dry-run     List the result files without building or running the engine.
@@ -51,12 +53,14 @@ if [[ "$variant" == cpu || "$variant" == gpu ]]; then
 fi
 case "$variant" in
     cpu-naive-aos|gpu-naive-aos) variant="${variant%-aos}" ;;
-    cpu-optim) variant=cpu-coalesced-access ;;
-    gpu-advanced_optim) variant=gpu-advanced-optim ;;
+    cpu-coalesced-access|cpu-optim|cpu-direct-separate-arrays) variant=cpu-separate-arrays ;;
+    gpu-coalesced-access|gpu-direct-tiled) variant=gpu-coalesced-tiled ;;
+    gpu-optim|gpu-direct-tiled-resident) variant=gpu-tiled-resident ;;
+    gpu-advanced-optim|gpu-advanced_optim|gpu-direct-block-reduction) variant=gpu-block-reduction ;;
 esac
 case "$variant" in
-    cpu-coalesced-access) target=nbody_cpu ;;
-    cpu-naive|cpu-pairwise|cpu-openmp|gpu-naive|gpu-coalesced-access|gpu-optim|gpu-advanced-optim|gpu-pairwise|gpu-pairwise-tiled)
+    cpu-separate-arrays) target=nbody_cpu ;;
+    cpu-naive|cpu-pairwise|cpu-openmp|gpu-naive|gpu-separate-arrays|gpu-coalesced-tiled|    gpu-tiled-configurable|gpu-tiled-resident|gpu-block-reduction|gpu-pairwise|    gpu-pairwise-tiled|gpu-warp-shuffle|gpu-barnes-hut)
         target="nbody_${variant//-/_}"
         ;;
     *)
@@ -75,8 +79,8 @@ case "$variant" in
     cpu-pairwise|cpu-openmp) threaded=true ;;
 esac
 case "$variant" in
-    gpu-optim|gpu-advanced-optim) tiles=(256) ;;
-    gpu-pairwise-tiled) tiles=(16) ;;
+    gpu-tiled-resident) tiles=(256) ;;
+    gpu-tiled-configurable|gpu-block-reduction|gpu-pairwise-tiled) tiles=(16) ;;
 esac
 
 if "$sweep"; then
@@ -148,7 +152,7 @@ fi
 
 exit_status=0
 for bodies in 1000 10000 50000 100000; do
-    for steps in 100 1000; do
+    for steps in 10 50; do
         energy_every=$((steps / 10))
         for tile in "${tiles[@]}"; do
             for block in "${blocks[@]}"; do

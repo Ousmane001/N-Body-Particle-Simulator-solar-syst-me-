@@ -1,0 +1,4 @@
+\subalgo{OpenMP}{cpu-openmp}
+Each target has \(N-1\) sources and its own output slot. This gives us a simple way to share the work. OpenMP divides the target indices between workers with a static schedule. Each worker reads the same position and mass arrays, calls the same inner loop as \texttt{cpu-separate-arrays}, and writes the acceleration of its own targets. No two workers need to update the same sum.
+
+The clean comparison is therefore \texttt{cpu-separate-arrays} against \texttt{cpu-openmp} with one thread and then with several threads. This shows what the extra workers contribute for the same force calculation. Comparing OpenMP with \texttt{cpu-pairwise} at the same thread count asks a different question: is it cheaper to evaluate each distance twice, or to store and merge private sums? On a build without OpenMP support, the OpenMP executable runs the loop on a single thread.

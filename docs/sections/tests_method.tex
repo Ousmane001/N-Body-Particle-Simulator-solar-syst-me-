@@ -1,0 +1,63 @@
+\section{How we run the experiments}
+We use the project in two ways. The browser lets us watch an orbit and check that a scene looks sensible. For performance measurements we run the engine from the terminal. All tests for the performance comparison use Nash. We will give the exact allocation command, CPU and GPU resources alongside the results in the next section.
+
+\subsection{Clone the project and run the optional demo}
+Start from a shell with Git, CMake 3.21 or newer and a C++17 compiler. The frontend also needs Node.js 24 and npm. CUDA runs need a compatible NVIDIA GPU, driver and CUDA toolkit. The plotting step needs Python 3 and gnuplot.
+\begin{lstlisting}
+git clone \
+  https://github.com/Ousmane001/N-Body-Particle-Simulator-solar-syst-me-.git \
+  nbody-gpu
+cd nbody-gpu
+\end{lstlisting}
+We adapted the browser interface from \href{https://github.com/researchingadi/N-Body-Particle-Simulator}{Adi's Neural Gravity Lab}, an open-source project under the MIT licence. We used it mainly to watch the solar system. The C++ engine advances the bodies, a relay forwards snapshots, and the browser draws them. Our project work focused on the engine and the experiments.
+\begin{lstlisting}
+(cd front && npm ci && npm run dev)
+\end{lstlisting}
+The development command builds the CPU engine and starts the relay and browser app. Open \href{http://127.0.0.1:5173/}{127.0.0.1:5173}, select the solar system and watch the orbits. The same setup also offers a star cluster, a spiral galaxy and a collision. \href{\demourl}{Watch the recorded solar-system demo on Google Drive.}
+
+\subsection{Run one benchmark}
+Run these examples from the repository root. The script configures CMake, builds the selected target and runs the same cluster scenario with the default seed of 42. A single run writes \file{results/<variant>.json} and replaces the previous single result for that variant.
+\begin{lstlisting}
+scripts/benchmark.sh cpu-naive --body 1024 --steps 20
+scripts/benchmark.sh cpu-openmp --body 1024 --steps 20 --threads 4
+scripts/benchmark.sh gpu-tiled-configurable --body 1024 --steps 20 \
+  --block-size 256 --tile-size 32
+\end{lstlisting}
+Here \texttt{--body} sets the cluster size and \texttt{--steps} sets how long we run it. We can also set \texttt{--dt} and request an energy check every \(k\) steps with \texttt{--energy-every} \(k\). For example, \texttt{--max-energy-drift 0.001} flags a run if its relative energy change exceeds \(0.1\%\) at any sampled checkpoint. The script keeps the JSON even when this threshold is exceeded.
+
+\subsection{Run a full sweep for one algorithm}
+Giving the device and algorithm as two arguments switches the script into sweep mode. We test 1,000, 10,000, 50,000 and 100,000 bodies. Each size runs for 10 steps with energy checked every step and for 50 steps with energy checked every five steps. This gives eight configurations before varying any hardware settings.
+\begin{lstlisting}
+scripts/benchmark.sh cpu openmp --threads 4
+scripts/benchmark.sh gpu tiled-configurable
+scripts/benchmark.sh gpu tiled-configurable --tiles --blocks --dry-run
+scripts/benchmark.sh gpu tiled-configurable --tiles --blocks
+\end{lstlisting}
+A dry run prints the filenames without building or running anything. For GPU sweeps, the default block has 256 threads. The \texttt{--blocks} option tries 256, 512 and 1024. The \texttt{--tiles} option tries widths of 8, 16 and 32 for configurable tiling, block reduction, resident tiling and tiled pairwise. The default width is 16 for those kernels except resident tiling, which defaults to 256. Using both switches gives \(8\times3\times3=72\) runs for configurable tiling. For CPU pairwise and OpenMP, \texttt{--threads} sets the worker count and defaults to one.
+
+The script saved us from rebuilding each variant by hand and renaming every result. For example, \file{gpu-tiled-configurable-n1000-s10-e1-tile16-block256.json} records the algorithm, number of bodies, steps, energy interval, tile width and block size in its name.
+
+\subsection{Read the timings}
+The JSON gives the algorithm, body count, steps, two durations in seconds, the simulated time advanced per step and \file{energy_delta} (\(E_{\rm final}-E_{\rm initial}\)). We used CSV in the practical sessions. With several timing and energy columns, we often had to go back to the header to remember what a number meant. With one JSON object per run, the field name is next to its value and Python can read it by name with \file{json.loads}.
+
+\textbf{CPU.} Both timing fields cover the initial force evaluation and the integration work. The CPU has no device transfers. Energy diagnostics are outside these timed batches.
+
+{\raggedright\textbf{Force-only GPU variants.} \file{compute_seconds} adds up the force-kernel intervals. For the pairwise kernels this includes clearing the output sums. \file{compute_with_transfer_seconds} also includes copying force inputs to the device and accelerations back. The two numbers leave out the CPU integration.\par}
+
+\textbf{Resident tiling and Barnes--Hut.} The resident timer includes GPU integration and its initial force calculation. Its second duration also includes the initial upload, while checkpoint downloads and host diagnostics fall outside both. For Barnes--Hut, the compute timer covers the advance batches, including tree rebuilds during those steps. The first tree is built during setup, outside this timer. Its broader duration includes setup after the timer starts, checkpoint copies and host diagnostics. We keep the checkpoint interval fixed when comparing variants and state which work a reported speedup actually covers.
+
+\subsection{Plot a comparison}
+For a side-by-side comparison, first create the two inputs with identical body and step counts. The Python script reads the JSON files, passes the values to gnuplot and saves PNG figures under \file{results/plots/}.
+\begin{lstlisting}
+scripts/benchmark.sh gpu-separate-arrays --body 1024 --steps 20
+scripts/benchmark.sh gpu-coalesced-tiled --body 1024 --steps 20
+python3 scripts/plot_benchmarks.py \
+  results/gpu-separate-arrays.json results/gpu-coalesced-tiled.json
+\end{lstlisting}
+To see how a single kernel scales, we can use the files from the default configurable-tile sweep. This example varies the number of bodies and keeps the step count, energy interval, tile width and block size fixed.
+\begin{lstlisting}
+scripts/benchmark.sh gpu tiled-configurable
+python3 scripts/plot_benchmarks.py --x-axis nbodies \
+  results/gpu-tiled-configurable-n*-s10-e1-tile16-block256.json
+\end{lstlisting}
+The plotter can also use \texttt{--x-axis steps} at a fixed body count. For a scaling curve it takes the median when several input files give the same algorithm and horizontal coordinate. We therefore select one hardware configuration per curve and keep separate copies if we want to measure repeated runs. This avoids mixing the effects of body count and launch settings in one point.

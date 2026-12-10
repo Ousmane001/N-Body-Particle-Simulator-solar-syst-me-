@@ -1,0 +1,28 @@
+\subsection{Data layout and pair symmetry}
+
+\subalgo{Naive loop over body records}{cpu-naive}
+For each target \(i\), we read its position once, loop over every other body \(j\), then write the three components of \(\mathbf a_i\). A body record keeps position, velocity and mass together. This makes the code easy to follow, but the force loop walks past velocity values it never uses. We keep this sequential version as our reference for the physics and the timing.
+
+\subalgo{Separate arrays for the same loop}{cpu-separate-arrays}
+We keep the same target loop and the same \(N(N-1)\) interactions. The difference is how we read the sources. All \(x\) coordinates are next to one another, and the same goes for \(y\), \(z\) and mass. Advancing \(j\) now gives the CPU four continuous streams of doubles. We split the loop at \(i\) to skip self-interaction without a branch inside either part. The regular access pattern also gives the compiler a chance to process several sources with vector instructions.
+
+\begin{center}
+\begin{tikzpicture}[x=1.18cm,y=.66cm,font=\small]
+\node[anchor=east] at (-.2,0) {Body records};
+\foreach \x/\v in {0/{$\mathbf r_0$},1/{$\mathbf v_0$},2/{$m_0$},3/{$\mathbf r_1$},4/{$\mathbf v_1$},5/{$m_1$}}{
+  \draw[fill=mist,draw=white] (\x,0.42) rectangle +(1,-.84);
+  \node at (\x+.5,0) {\v};}
+\node[anchor=east] at (-.2,-1.4) {Separate arrays};
+\foreach \x/\v in {0/{$x_0$},1/{$x_1$},2/{$\cdots$},3/{$x_{N-1}$}}{
+  \draw[fill=pale,draw=white] (\x,-.98) rectangle +(1,-.84);
+  \node at (\x+.5,-1.4) {\v};}
+\node[anchor=west] at (4.1,-1.4) {one row per field};
+\end{tikzpicture}
+\end{center}
+
+\subalgo{Compute each pair once}{cpu-pairwise}
+Bodies \(i\) and \(j\) are the same distance apart whichever one we call the target. We visit only \(j>i\), calculate the displacement and inverse distance once, and update both accelerations. The two forces are equal and opposite. For the accelerations, we multiply by \(m_j\) on the \(i\) side and by \(m_i\) on the \(j\) side. Four bodies need just six distance evaluations:
+\[
+ (0,1),\ (0,2),\ (0,3),\quad (1,2),\ (1,3),\quad (2,3).
+\]
+In general the count falls to \(N(N-1)/2\). With several CPU workers, we hand out rows in turn because the first rows have the most pairs. Each worker writes to its own array of sums. We combine them at the end, trading some memory and a final pass for safe parallel updates.

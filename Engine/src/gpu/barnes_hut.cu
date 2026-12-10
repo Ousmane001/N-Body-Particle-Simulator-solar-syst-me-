@@ -1,33 +1,11 @@
-// GPU Barnes-Hut N-body simulation — O(N log N) per step.
-//
-// Algorithm (Burtscher & Pingali 2011, adapted):
-//   1. Bounding box: parallel reduce to find spatial extents.
-//   2. Build octree: each body atomically inserts itself; collisions are
-//      resolved by inserting a new internal node and retrying.
-//   3. Summarize: bottom-up pass computes center-of-mass for each node.
-//   4. Sort: order bodies by space-filling-curve index for cache coherence.
-//   5. Force: each thread traverses the tree with the θ criterion (opening
-//      angle); if a node is "far enough" its subtree is treated as a point.
-//   6. Integrate: leapfrog kick-drift-kick on GPU.
-//
-// This file is a STANDALONE executable (has its own main()) — no runner.
-// To benchmark it, run directly: ./nbody_gpu_barnes_hut --steps N --body M
-//
-// BUILD (not wired into CMakeLists by default — add manually when ready):
-//   nvcc -std=c++17 -O3 -arch=sm_70 barnes_hut.cu \
-//        -I../../include ../../src/common/state.cpp \
-//        ../../src/common/diagnostics.cpp \
-//        ../../src/common/initial_conditions.cpp \
-//        ../../src/common/benchmark.cpp -o nbody_gpu_barnes_hut
-
+// Barnes–Hut forces with an octree and leapfrog integration on the GPU.
 #include "benchmark.hpp"
-#include "state.hpp"
-#include <cuda_runtime.h>
+#include "cuda_support.cuh"
+
+#include <algorithm>
 #include <cmath>
+#include <cuda/atomic>
 #include <iostream>
-#include <memory>
-#include <stdexcept>
-#include <string>
 
 // ---------------------------------------------------------------------------
 // Compile-time tuning
@@ -36,7 +14,7 @@ static constexpr int   BLOCK        = 256;    // threads per block (most kernels
 static constexpr int   WARP         = 32;
 static constexpr float THETA        = 0.5f;   // Barnes-Hut opening angle
 static constexpr int   MAX_DEPTH    = 32;     // max octree depth
-static constexpr int   STACK_SIZE   = 64;     // per-thread traversal stack
+static constexpr int   STACK_SIZE   = 1 + 7 * MAX_DEPTH;
 
 // ---------------------------------------------------------------------------
 // Tree layout
@@ -47,11 +25,8 @@ static constexpr int   STACK_SIZE   = 64;     // per-thread traversal stack
 
 namespace {
 
-void check_cuda(cudaError_t e, const char* op) {
-    if (e != cudaSuccess)
-        throw std::runtime_error(std::string(op) + ": " + cudaGetErrorString(e));
-}
-#define CK(x) check_cuda((x), #x)
+using namespace nbody::gpu;
+#define CK(operation) check_cuda((operation), #operation)
 
 // ---------------------------------------------------------------------------
 // 1. Bounding box kernel
@@ -176,6 +151,7 @@ __global__ void build_tree(
     double* __restrict__ node_z,
     double* __restrict__ node_mass,
     int* __restrict__ next_node,  // atomic counter for allocating internal nodes
+    int* __restrict__ insertion_failed,
     int N,
     int max_nodes,
     double root_cx, double root_cy, double root_cz,  // root node center
@@ -205,6 +181,7 @@ __global__ void build_tree(
         int    node = root;
         double cx   = root_cx, cy = root_cy, cz = root_cz;
         double half = root_half;
+        bool inserted = false;
 
         for (int depth = 0; depth < MAX_DEPTH; ++depth) {
             half *= 0.5;
@@ -226,7 +203,10 @@ __global__ void build_tree(
             while (child == -2) child = atomicAdd(slot, 0);
 
             if (child == -1) {
-                if (atomicCAS(slot, -1, i) == -1) break; // inserted as leaf
+                if (atomicCAS(slot, -1, i) == -1) {
+                    inserted = true;
+                    break;
+                }
                 // CAS lost: re-read and spin again — slot may now be -2
                 // (another thread grabbed the lock).  Without this spin, child
                 // could be -2, causing atomicCAS(slot,-2,-2) to trivially
@@ -253,7 +233,7 @@ __global__ void build_tree(
             // Allocate a new internal node.
             const int new_node = atomicAdd(next_node, 1) + N;
             if (new_node >= max_nodes) {
-                atomicExch(slot, -3);  // signal OOM to host
+                atomicExch(slot, child);
                 break;
             }
 
@@ -261,9 +241,9 @@ __global__ void build_tree(
             for (int k = 0; k < 8; ++k) children[8 * new_node + k] = -1;
 
             // Place the displaced body into the new node.
-            const int coct = ((node_x[child] > cx) ? 1 : 0)
-                           | ((node_y[child] > cy) ? 2 : 0)
-                           | ((node_z[child] > cz) ? 4 : 0);
+            const int coct = ((x[child] > cx) ? 1 : 0)
+                           | ((y[child] > cy) ? 2 : 0)
+                           | ((z[child] > cz) ? 4 : 0);
             children[8 * new_node + coct] = child;
 
             // Ensure children writes are visible before publishing new_node.
@@ -272,6 +252,7 @@ __global__ void build_tree(
 
             node = new_node;
         }
+        if (!inserted) atomicExch(insertion_failed, 1);
     }
 }
 
@@ -289,12 +270,17 @@ __global__ void summarize(
     const double* __restrict__ body_mass,
     int N,
     int total_nodes,
-    int* __restrict__ done_flag   // set to 0 by host before launch, kernel sets to 0 if more work needed
+    int* __restrict__ done_flag
 ) {
     // Each internal node: if all 8 children are summarized (mass != 0 or body),
     // compute its CoM.
     const int node = blockIdx.x * blockDim.x + threadIdx.x + N;
     if (node >= total_nodes) return;
+
+    // A published mass makes the center of mass visible to the parent.
+    using PublishedMass = cuda::atomic_ref<double, cuda::thread_scope_device>;
+    PublishedMass mass(node_mass[node]);
+    if (mass.load(cuda::memory_order_relaxed) > 0.0) return;
 
     // Check if all children have known mass.
     double cm = 0.0, cmx = 0.0, cmy = 0.0, cmz = 0.0;
@@ -302,7 +288,7 @@ __global__ void summarize(
     for (int k = 0; k < 8; ++k) {
         const int ch = children[8 * node + k];
         if (ch < 0) continue; // empty slot, skip
-        const double m = (ch < N) ? body_mass[ch] : node_mass[ch];
+        const double m = ch < N ? body_mass[ch] : PublishedMass(node_mass[ch]).load(cuda::memory_order_acquire);
         if (m == 0.0 && ch >= N) { ready = false; break; }
         cm  += m;
         cmx += m * node_x[ch];
@@ -311,10 +297,10 @@ __global__ void summarize(
     }
 
     if (ready && cm > 0.0) {
-        node_mass[node] = cm;
         node_x[node]    = cmx / cm;
         node_y[node]    = cmy / cm;
         node_z[node]    = cmz / cm;
+        mass.store(cm, cuda::memory_order_release);
     } else {
         atomicExch(done_flag, 0); // still unfinished nodes
     }
@@ -439,84 +425,30 @@ __global__ void finish_kick(
 // ---------------------------------------------------------------------------
 // Host-side simulation class
 // ---------------------------------------------------------------------------
-struct BhEvent {
-    cudaEvent_t e = nullptr;
-    BhEvent()  { CK(cudaEventCreate(&e)); }
-    ~BhEvent() { if (e) cudaEventDestroy(e); }
-    void record() { CK(cudaEventRecord(e)); }
-    void wait()   { CK(cudaEventSynchronize(e)); }
-    float ms_since(BhEvent& start) {
-        float ms = 0;
-        CK(cudaEventElapsedTime(&ms, start.e, e));
-        return ms;
-    }
-};
-
 class BhSimulation {
 public:
-    BhSimulation(unsigned int N, unsigned int block_size, nbody::Parameters physics)
-        : N_(N), block_(block_size), grid_((N + block_size - 1) / block_size),
-          physics_(physics),
-          // Max internal nodes ~ 8*N (conservative upper bound for dense clusters)
-          max_nodes_(N + 8 * N)
-    {
-        const std::size_t body_bytes = sizeof(double) * N;
-        const std::size_t node_bytes = sizeof(double) * max_nodes_;
-        const std::size_t ch_bytes   = sizeof(int)    * 8 * max_nodes_;
-
-        CK(cudaMalloc(&d_x,         body_bytes));
-        CK(cudaMalloc(&d_y,         body_bytes));
-        CK(cudaMalloc(&d_z,         body_bytes));
-        CK(cudaMalloc(&d_vx,        body_bytes));
-        CK(cudaMalloc(&d_vy,        body_bytes));
-        CK(cudaMalloc(&d_vz,        body_bytes));
-        CK(cudaMalloc(&d_mass,      body_bytes));
-        CK(cudaMalloc(&d_ax,        body_bytes));
-        CK(cudaMalloc(&d_ay,        body_bytes));
-        CK(cudaMalloc(&d_az,        body_bytes));
-        CK(cudaMalloc(&d_node_x,    node_bytes));
-        CK(cudaMalloc(&d_node_y,    node_bytes));
-        CK(cudaMalloc(&d_node_z,    node_bytes));
-        CK(cudaMalloc(&d_node_mass, node_bytes));
-        CK(cudaMalloc(&d_children,  ch_bytes));
-        CK(cudaMalloc(&d_next_node, sizeof(int)));
-        CK(cudaMalloc(&d_done_flag, sizeof(int)));
-
-        // Bounding box scratch (one value per block).
-        const int bbox_blocks = (N + BLOCK - 1) / BLOCK;
-        CK(cudaMalloc(&d_xmin, sizeof(double) * bbox_blocks));
-        CK(cudaMalloc(&d_xmax, sizeof(double) * bbox_blocks));
-        CK(cudaMalloc(&d_ymin, sizeof(double) * bbox_blocks));
-        CK(cudaMalloc(&d_ymax, sizeof(double) * bbox_blocks));
-        CK(cudaMalloc(&d_zmin, sizeof(double) * bbox_blocks));
-        CK(cudaMalloc(&d_zmax, sizeof(double) * bbox_blocks));
-        CK(cudaMalloc(&d_bbox, sizeof(double) * 6));
-    }
-
-    ~BhSimulation() {
-        cudaFree(d_x);  cudaFree(d_y);  cudaFree(d_z);
-        cudaFree(d_vx); cudaFree(d_vy); cudaFree(d_vz);
-        cudaFree(d_mass);
-        cudaFree(d_ax); cudaFree(d_ay); cudaFree(d_az);
-        cudaFree(d_node_x); cudaFree(d_node_y); cudaFree(d_node_z);
-        cudaFree(d_node_mass);
-        cudaFree(d_children);
-        cudaFree(d_next_node); cudaFree(d_done_flag);
-        cudaFree(d_xmin); cudaFree(d_xmax);
-        cudaFree(d_ymin); cudaFree(d_ymax);
-        cudaFree(d_zmin); cudaFree(d_zmax);
-        cudaFree(d_bbox);
-    }
+    BhSimulation(unsigned int count, unsigned int threads, nbody::Parameters physics)
+        : N_(count), block_(threads), grid_((count + threads - 1) / threads),
+          max_nodes_(9 * count), physics_(physics),
+          d_x(device_buffer<double>(count)), d_y(device_buffer<double>(count)),
+          d_z(device_buffer<double>(count)), d_vx(device_buffer<double>(count)),
+          d_vy(device_buffer<double>(count)), d_vz(device_buffer<double>(count)),
+          d_mass(device_buffer<double>(count)), d_ax(device_buffer<double>(count)),
+          d_ay(device_buffer<double>(count)), d_az(device_buffer<double>(count)),
+          d_node_x(device_buffer<double>(max_nodes_)), d_node_y(device_buffer<double>(max_nodes_)),
+          d_node_z(device_buffer<double>(max_nodes_)), d_node_mass(device_buffer<double>(max_nodes_)),
+          d_children(device_buffer<int>(8 * max_nodes_)), d_next_node(device_buffer<int>(1)),
+          d_done_flag(device_buffer<int>(1)),
+          d_xmin(device_buffer<double>((count + BLOCK - 1) / BLOCK)),
+          d_xmax(device_buffer<double>((count + BLOCK - 1) / BLOCK)),
+          d_ymin(device_buffer<double>((count + BLOCK - 1) / BLOCK)),
+          d_ymax(device_buffer<double>((count + BLOCK - 1) / BLOCK)),
+          d_zmin(device_buffer<double>((count + BLOCK - 1) / BLOCK)),
+          d_zmax(device_buffer<double>((count + BLOCK - 1) / BLOCK)),
+          d_bbox(device_buffer<double>(6)) {}
 
     void upload(const nbody::State& state) {
-        const std::size_t B = sizeof(double) * N_;
-        CK(cudaMemcpy(d_x,    state.x.data(),    B, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d_y,    state.y.data(),    B, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d_z,    state.z.data(),    B, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d_vx,   state.vx.data(),   B, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d_vy,   state.vy.data(),   B, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d_vz,   state.vz.data(),   B, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(d_mass, state.mass.data(), B, cudaMemcpyHostToDevice));
+        upload_state(state, device_state());
         rebuild_tree_and_forces();
     }
 
@@ -524,43 +456,38 @@ public:
         const double dt      = physics_.dt;
         const double half_dt = 0.5 * dt;
         for (std::uint64_t s = 0; s < steps; ++s) {
-            kick_drift<<<grid_, block_>>>(d_x, d_y, d_z, d_vx, d_vy, d_vz,
-                                          d_ax, d_ay, d_az, N_, dt);
+            kick_drift<<<grid_, block_>>>(d_x.get(), d_y.get(), d_z.get(), d_vx.get(), d_vy.get(), d_vz.get(),
+                                          d_ax.get(), d_ay.get(), d_az.get(), N_, dt);
             CK(cudaGetLastError());
             rebuild_tree_and_forces();
-            finish_kick<<<grid_, block_>>>(d_vx, d_vy, d_vz, d_ax, d_ay, d_az, N_, half_dt);
+            finish_kick<<<grid_, block_>>>(d_vx.get(), d_vy.get(), d_vz.get(), d_ax.get(), d_ay.get(), d_az.get(), N_, half_dt);
             CK(cudaGetLastError());
         }
     }
 
     void download(nbody::State& state) const {
-        const std::size_t B = sizeof(double) * N_;
-        CK(cudaMemcpy(state.x.data(),    d_x,    B, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(state.y.data(),    d_y,    B, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(state.z.data(),    d_z,    B, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(state.vx.data(),   d_vx,   B, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(state.vy.data(),   d_vy,   B, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(state.vz.data(),   d_vz,   B, cudaMemcpyDeviceToHost));
-        CK(cudaMemcpy(state.mass.data(), d_mass, B, cudaMemcpyDeviceToHost));
+        download_state(state, device_state());
     }
 
 private:
+    StateArrays device_state() const {
+        return {d_x.get(), d_y.get(), d_z.get(), d_vx.get(), d_vy.get(), d_vz.get(), d_mass.get()};
+    }
+
     void rebuild_tree_and_forces() {
         const int bbox_blocks = (N_ + BLOCK - 1) / BLOCK;
 
         // --- Bounding box ---
         compute_bbox<<<bbox_blocks, BLOCK>>>(
-            d_x, d_y, d_z, N_,
-            d_xmin, d_xmax, d_ymin, d_ymax, d_zmin, d_zmax);
+            d_x.get(), d_y.get(), d_z.get(), N_,
+            d_xmin.get(), d_xmax.get(), d_ymin.get(), d_ymax.get(), d_zmin.get(), d_zmax.get());
         CK(cudaGetLastError());
         reduce_bbox<<<1, BLOCK>>>(
-            d_xmin, d_xmax, d_ymin, d_ymax, d_zmin, d_zmax,
-            bbox_blocks, d_bbox);
+            d_xmin.get(), d_xmax.get(), d_ymin.get(), d_ymax.get(), d_zmin.get(), d_zmax.get(),
+            bbox_blocks, d_bbox.get());
         CK(cudaGetLastError());
-        CK(cudaDeviceSynchronize());
-
         double bbox[6];
-        CK(cudaMemcpy(bbox, d_bbox, sizeof(double) * 6, cudaMemcpyDeviceToHost));
+        nbody::gpu::download(bbox, d_bbox.get(), 6);
         const double cx = 0.5 * (bbox[0] + bbox[1]);
         const double cy = 0.5 * (bbox[2] + bbox[3]);
         const double cz = 0.5 * (bbox[4] + bbox[5]);
@@ -569,54 +496,56 @@ private:
 
         // --- Initialize tree ---
         const std::size_t ch_bytes = sizeof(int) * 8 * max_nodes_;
-        CK(cudaMemset(d_children,  -1, ch_bytes));       // -1 = empty
-        CK(cudaMemset(d_node_mass, 0,  sizeof(double) * max_nodes_));
-        int zero = 0;
-        CK(cudaMemcpy(d_next_node, &zero, sizeof(int), cudaMemcpyHostToDevice));
+        CK(cudaMemset(d_children.get(),  -1, ch_bytes));       // -1 = empty
+        CK(cudaMemset(d_node_mass.get(), 0,  sizeof(double) * max_nodes_));
+        const int zero = 0;
+        nbody::gpu::upload(d_done_flag.get(), &zero, 1);
 
         // Root node occupies slot N_.  Its children array is set above.
         // We set next_node = 1 (root consumed one internal slot).
-        int one = 1;
-        CK(cudaMemcpy(d_next_node, &one, sizeof(int), cudaMemcpyHostToDevice));
+        const int one = 1;
+        nbody::gpu::upload(d_next_node.get(), &one, 1);
 
         // --- Build tree ---
         build_tree<<<grid_, block_>>>(
-            d_x, d_y, d_z,
-            d_children, d_node_x, d_node_y, d_node_z, d_node_mass,
-            d_next_node, N_, static_cast<int>(max_nodes_),
+            d_x.get(), d_y.get(), d_z.get(),
+            d_children.get(), d_node_x.get(), d_node_y.get(), d_node_z.get(), d_node_mass.get(),
+            d_next_node.get(), d_done_flag.get(), N_, static_cast<int>(max_nodes_),
             cx, cy, cz, half);
         CK(cudaGetLastError());
-        CK(cudaDeviceSynchronize());
+        int insertion_failed = 0;
+        nbody::gpu::download(&insertion_failed, d_done_flag.get(), 1);
+        if (insertion_failed)
+            throw std::runtime_error("Barnes–Hut could not insert all bodies within the tree limits.");
 
         // Copy body masses into node_mass slots [0, N).
-        CK(cudaMemcpy(d_node_mass, d_mass, sizeof(double) * N_,
+        CK(cudaMemcpy(d_node_mass.get(), d_mass.get(), sizeof(double) * N_,
                       cudaMemcpyDeviceToDevice));
 
         // --- Summarize (repeat until stable) ---
         int total_nodes;
-        CK(cudaMemcpy(&total_nodes, d_next_node, sizeof(int), cudaMemcpyDeviceToHost));
+        nbody::gpu::download(&total_nodes, d_next_node.get(), 1);
         total_nodes += N_;
 
-        for (int iter = 0; iter < total_nodes; ++iter) {
-            int flag = 1;
-            CK(cudaMemcpy(d_done_flag, &flag, sizeof(int), cudaMemcpyHostToDevice));
-            const int internal = total_nodes - N_;
-            const int sg = (internal + BLOCK - 1) / BLOCK;
+        const int internal = total_nodes - N_;
+        const int sg = (internal + BLOCK - 1) / BLOCK;
+        int summarized = 0;
+        for (int iter = 0; iter < MAX_DEPTH && !summarized; ++iter) {
+            nbody::gpu::upload(d_done_flag.get(), &one, 1);
             summarize<<<sg, BLOCK>>>(
-                d_children, d_node_x, d_node_y, d_node_z, d_node_mass,
-                d_mass, N_, total_nodes, d_done_flag);
+                d_children.get(), d_node_x.get(), d_node_y.get(), d_node_z.get(), d_node_mass.get(),
+                d_mass.get(), N_, total_nodes, d_done_flag.get());
             CK(cudaGetLastError());
-            CK(cudaDeviceSynchronize());
-            CK(cudaMemcpy(&flag, d_done_flag, sizeof(int), cudaMemcpyDeviceToHost));
-            if (flag) break; // all nodes summarized
+            nbody::gpu::download(&summarized, d_done_flag.get(), 1);
         }
+        if (!summarized) throw std::runtime_error("Barnes–Hut did not finish computing node masses.");
 
         // --- Forces ---
         const double theta2 = static_cast<double>(THETA) * THETA;
         compute_forces_bh<<<grid_, block_>>>(
-            d_x, d_y, d_z,
-            d_ax, d_ay, d_az,
-            d_children, d_node_x, d_node_y, d_node_z, d_node_mass,
+            d_x.get(), d_y.get(), d_z.get(),
+            d_ax.get(), d_ay.get(), d_az.get(),
+            d_children.get(), d_node_x.get(), d_node_y.get(), d_node_z.get(), d_node_mass.get(),
             N_, total_nodes,
             physics_.gravitational_constant,
             physics_.softening * physics_.softening,
@@ -624,15 +553,12 @@ private:
         CK(cudaGetLastError());
     }
 
-    unsigned int N_, block_, grid_;
-    unsigned int max_nodes_;
+    unsigned int N_, block_, grid_, max_nodes_;
     nbody::Parameters physics_;
-
-    double *d_x, *d_y, *d_z, *d_vx, *d_vy, *d_vz, *d_mass;
-    double *d_ax, *d_ay, *d_az;
-    double *d_node_x, *d_node_y, *d_node_z, *d_node_mass;
-    int    *d_children, *d_next_node, *d_done_flag;
-    double *d_xmin, *d_xmax, *d_ymin, *d_ymax, *d_zmin, *d_zmax, *d_bbox;
+    DeviceBuffer<double> d_x, d_y, d_z, d_vx, d_vy, d_vz, d_mass, d_ax, d_ay, d_az;
+    DeviceBuffer<double> d_node_x, d_node_y, d_node_z, d_node_mass;
+    DeviceBuffer<int> d_children, d_next_node, d_done_flag;
+    DeviceBuffer<double> d_xmin, d_xmax, d_ymin, d_ymax, d_zmin, d_zmax, d_bbox;
 };
 
 } // namespace
@@ -646,12 +572,15 @@ int main(int argc, char** argv) {
         const auto options = parse_options(argc, argv, /*gpu=*/true);
         const auto initial = make_initial_conditions(options.initial, options.physics);
         const unsigned int N = static_cast<unsigned int>(initial.state.size());
+        validate_launch(static_cast<int>(options.block_size), 0);
+        if (options.block_size % WARP != 0)
+            throw std::invalid_argument("Barnes–Hut block size must be a multiple of 32.");
 
         EnergyReport report(diagnostics(initial.state, options.physics).total_energy());
         BhSimulation sim(N, options.block_size, options.physics);
         State checkpoint(N);
 
-        BhEvent gpu_start, compute_start, compute_end, gpu_end;
+        Event gpu_start, compute_start, compute_end, gpu_end;
         gpu_start.record();
         sim.upload(initial.state);
 
@@ -664,7 +593,7 @@ int main(int argc, char** argv) {
             sim.advance(batch);
             compute_end.record();
             compute_end.wait();
-            timings.compute += compute_end.ms_since(compute_start) / 1000.0;
+            timings.compute += compute_end.seconds_since(compute_start);
 
             sim.download(checkpoint);
             CK(cudaStreamSynchronize(nullptr));
@@ -674,7 +603,7 @@ int main(int argc, char** argv) {
 
         gpu_end.record();
         gpu_end.wait();
-        timings.with_transfer = gpu_end.ms_since(gpu_start) / 1000.0;
+        timings.with_transfer = gpu_end.seconds_since(gpu_start);
 
         return print_benchmark("gpu-barnes-hut", options, timings, report);
     } catch (const std::exception& e) {

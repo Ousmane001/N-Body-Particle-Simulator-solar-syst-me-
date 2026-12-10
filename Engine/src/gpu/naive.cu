@@ -1,10 +1,8 @@
 // Direct CUDA forces with one object per body and one thread per target.
-#include <cuda_runtime.h>
-#include "naive_aos.hpp"
+#include "cuda_support.cuh"
+#include "naive_benchmark.hpp"
 #include <cmath>
 #include <iostream>
-#include <memory>
-#include <string>
 
 namespace {
 __global__ void force_kernel(const nbody::Body* bodies, nbody::Vec3* accelerations,
@@ -37,40 +35,9 @@ __global__ void force_kernel(const nbody::Body* bodies, nbody::Vec3* acceleratio
     accelerations[i] = sum;
 }
 
-void check_cuda(cudaError_t status, const char* operation) {
-    if (status != cudaSuccess)
-        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(status));
-}
-
-template <typename T>
-auto device_buffer(std::size_t count) {
-    T* buffer = nullptr;
-    check_cuda(cudaMalloc(&buffer, count * sizeof(T)), "Allocate GPU memory");
-    return std::unique_ptr<T, decltype(&cudaFree)>(buffer, cudaFree);
-}
-
-class Event {
-public:
-    Event() { check_cuda(cudaEventCreate(&event_), "Create CUDA event"); }
-    ~Event() { cudaEventDestroy(event_); }
-    Event(const Event&) = delete;
-    Event& operator=(const Event&) = delete;
-
-    void record() const { check_cuda(cudaEventRecord(event_), "Record CUDA event"); }
-    void wait() const { check_cuda(cudaEventSynchronize(event_), "Wait for CUDA event"); }
-
-    double seconds_since(const Event& start) const {
-        float milliseconds = 0.0f;
-        check_cuda(cudaEventElapsedTime(&milliseconds, start.event_, event_), "Read CUDA event time");
-        return milliseconds / 1000.0;
-    }
-
-private:
-    cudaEvent_t event_ = nullptr;
-};
-
 void calculate_forces(const std::vector<nbody::Body>& bodies, const nbody::Parameters& physics,
                       std::vector<nbody::Vec3>& accelerations, unsigned int block_size) {
+    using namespace nbody::gpu;
     const auto count = static_cast<unsigned int>(bodies.size());
     const auto blocks = (count + block_size - 1) / block_size;
     auto gpu_bodies = device_buffer<nbody::Body>(count);
@@ -79,15 +46,13 @@ void calculate_forces(const std::vector<nbody::Body>& bodies, const nbody::Param
 
     // Each force call sends the whole array of bodies and reads the accelerations back.
     transfer_start.record();
-    check_cuda(cudaMemcpy(gpu_bodies.get(), bodies.data(), count * sizeof(nbody::Body),
-                          cudaMemcpyHostToDevice), "Copy bodies to GPU");
+    upload(gpu_bodies.get(), bodies.data(), count);
     kernel_start.record();
     force_kernel<<<blocks, block_size>>>(gpu_bodies.get(), gpu_accelerations.get(), count,
                                         physics.gravitational_constant, physics.softening * physics.softening);
     check_cuda(cudaGetLastError(), "Launch force kernel");
     kernel_end.record();
-    check_cuda(cudaMemcpy(accelerations.data(), gpu_accelerations.get(), count * sizeof(nbody::Vec3),
-                          cudaMemcpyDeviceToHost), "Copy accelerations to CPU");
+    download(accelerations.data(), gpu_accelerations.get(), count);
     transfer_end.record();
     transfer_end.wait();
     nbody::record_gpu_force_timings(kernel_end.seconds_since(kernel_start),

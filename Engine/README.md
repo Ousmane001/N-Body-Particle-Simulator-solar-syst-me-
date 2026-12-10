@@ -1,8 +1,8 @@
 # Simulation engine
 
-This engine simulates bodies moving under gravity. The frontend runs the CPU
-version live, and the benchmark script runs a fixed number of steps on the
-same cluster setup for each CPU or CUDA variant.
+This is the C++ and CUDA part of our simulator. The browser uses the CPU engine
+for the live view. For benchmarks, we run each CPU or GPU variant on the same
+star cluster for a fixed number of steps.
 
 ## Build
 
@@ -22,7 +22,7 @@ and an NVIDIA GPU.
 
 - The state holds positions, velocities, masses and physics settings. [state.hpp](include/state.hpp)
 - The CPU and CUDA force functions calculate gravitational acceleration. [CPU](src/cpu/naive.cpp) · [CUDA](src/gpu/naive.cu)
-- The integrator advances the system using those accelerations. [SoA integration](src/common/simulation.cpp) · [AoS integration](include/naive_aos.hpp)
+- The integrator advances the system using those accelerations. [Integration with separate arrays](src/common/simulation.cpp) · [Integration with one object per body](include/naive_benchmark.hpp)
 - The initial conditions define how bodies start in each scenario. [initial_conditions.cpp](src/common/initial_conditions.cpp)
 - The diagnostics calculate energy, momentum and center of mass. [diagnostics.cpp](src/common/diagnostics.cpp)
 - The main program selects live mode or a benchmark. [main.cpp](src/main.cpp)
@@ -41,7 +41,7 @@ All arrays have the same length and use double precision. A separate
 `Acceleration` stores ax, ay and az for each body. The model uses normalized
 units with G set to 1 by default.
 
-## 2. Direct gravity
+## 2. Gravity calculation
 
 For each body `i`, we sum the acceleration caused by the other bodies `j`.
 
@@ -54,8 +54,8 @@ acceleration[i] += G * mass[j] * d / (r2 * sqrt(r2))
 The loop skips `j = i`. The target mass cancels when we divide the force by
 that mass. A positive `epsilon` keeps the denominator away from zero when
 bodies are close together. The calculation visits N(N−1) pairs in total, so
-its cost is O(N²). Each target body has its own output, which lets CUDA assign
-one thread per body.
+its cost is O(N²). In the simplest CUDA version, each thread writes the
+acceleration for one body.
 
 ## 3. Leapfrog integration
 
@@ -104,7 +104,7 @@ flushed so the display receives them immediately. Nothing is saved to disk.
 The relay requests only one batch at a time. Pause means that no new batch
 is requested. Restart replaces the process with the same initial conditions.
 
-Example from the project root.
+To try the live protocol from the project root, send a couple of steps to the CPU engine.
 
 ```sh
 printf 'step 10\nstep 10\nquit\n' | build/nbody_cpu --scenario solar
@@ -120,44 +120,45 @@ These examples use the same body count and number of steps.
 
 ```sh
 scripts/benchmark.sh cpu-naive --body 1024 --steps 20
-scripts/benchmark.sh cpu-coalesced-access --body 1024 --steps 20
+scripts/benchmark.sh cpu-separate-arrays --body 1024 --steps 20
+scripts/benchmark.sh cpu-openmp --body 1024 --steps 20 --threads 4
 scripts/benchmark.sh cpu-pairwise --body 1024 --steps 20 --threads 4
 scripts/benchmark.sh gpu-naive --body 1024 --steps 20
-scripts/benchmark.sh gpu-coalesced-access --body 1024 --steps 20
-scripts/benchmark.sh gpu-optim --body 1024 --steps 20
-scripts/benchmark.sh gpu-advanced-optim --body 1024 --steps 20
+scripts/benchmark.sh gpu-separate-arrays --body 1024 --steps 20
+scripts/benchmark.sh gpu-coalesced-tiled --body 1024 --steps 20
+scripts/benchmark.sh gpu-tiled-configurable --body 1024 --steps 20 --tile-size 32
+scripts/benchmark.sh gpu-tiled-resident --body 1024 --steps 20
+scripts/benchmark.sh gpu-block-reduction --body 1024 --steps 20 --tile-size 32
 scripts/benchmark.sh gpu-pairwise --body 1024 --steps 20
 scripts/benchmark.sh gpu-pairwise-tiled --body 1024 --steps 20
+scripts/benchmark.sh gpu-warp-shuffle --body 1024 --steps 20
+scripts/benchmark.sh gpu-barnes-hut --body 1024 --steps 20
 ```
 
-- `cpu-naive` and `gpu-naive` are the direct AoS baselines with one `Body` object per particle. In both cases, the CPU advances the simulation.
-- `cpu-coalesced-access` uses a SoA loop designed for CPU vectorization. The live frontend uses the same implementation. [CPU implementation](src/cpu/coalesced_access.cpp)
-- `cpu-pairwise` visits only pairs with `i < j`. Each thread sums its own accelerations for both bodies in a pair, then we add the private sums together. It uses one thread by default. On Slurm, request at least as many CPUs per task as you pass to `--threads`. [CPU implementation](src/cpu/pairwise.cpp)
-- `gpu-coalesced-access` loads SoA source data into shared memory in tiles and reuses its GPU buffers. The CPU advances the simulation. [CUDA implementation](src/gpu/coalesced_access.cu)
-- `gpu-optim` uses Houda Rachidi's 1D tiled force kernel. One thread computes the acceleration of one target body. [CUDA implementation](src/gpu/optim.cu)
-- `gpu-advanced-optim` uses Houda's block reduction kernel. One block computes partial sums for one target body and reduces them to a single acceleration. [CUDA implementation](src/gpu/advanced_optim.cu)
+### CPU variants
 
-The two variants from Houda keep the simulation state on the GPU between steps.
-The CUDA variants default to 256 threads per block. The block size for
-`gpu-advanced-optim` must be a power of two.
+- `cpu-naive` stores each body as one object and calculates all its interactions. [Source](src/cpu/naive.cpp)
+- `cpu-separate-arrays` stores each coordinate and mass in its own array. The live view uses this version. [Source](src/cpu/separate_arrays.cpp)
+- `cpu-openmp` uses the same loop and splits the target bodies across threads. If OpenMP is missing, it runs on one thread. [Source](src/cpu/openmp.cpp)
+- `cpu-pairwise` visits each pair once using `i < j`. Each thread keeps its own sums, and we add those sums at the end. On Slurm, request at least as many CPUs per task as you pass to `--threads`. [Source](src/cpu/pairwise.cpp)
 
-Both pairwise GPU variants compute only pairs with `i < j` and use the
-same CPU integration code.
+### GPU variants
 
-- `gpu-pairwise` assigns one body to each thread and atomically adds each pair's contribution to both bodies. [CUDA implementation](src/gpu/pairwise.cu)
-- `gpu-pairwise-tiled` assigns a 16 × 16 tile of pairs to each block. The block sums contributions in shared memory before making one atomic update per body and per component. [CUDA implementation](src/gpu/pairwise_tiled.cu)
+- `gpu-naive` uses one object per body and one thread per target. Each force call sends the body array to the GPU and copies the accelerations back. [Source](src/gpu/naive.cu)
+- `gpu-separate-arrays` reads positions and masses from separate arrays in global memory, with one thread per target. [Source](src/gpu/separate_arrays.cu)
+- `gpu-coalesced-tiled` uses the same arrays and transfers, then loads each tile into shared memory so threads can reuse it. The tile size equals the block size. Compare it with `gpu-separate-arrays` to see the effect of tiling. [Source](src/gpu/coalesced_tiled.cu)
+- `gpu-tiled-configurable` uses Houda Rachidi's force kernel, previously named `forces_advanced1.cu`. You can change the tile size while keeping the block size fixed. [Source](src/gpu/tiled_configurable.cu)
+- `gpu-tiled-resident` uses Houda's tiled force kernel, keeps the state on the GPU between steps and also runs the integration there. [Source](src/gpu/tiled_resident.cu)
+- `gpu-block-reduction` uses Houda's reduction kernel. A whole block works on one target and adds up its partial accelerations. Use a power of two for the block size. [Source](src/gpu/block_reduction.cu)
+- `gpu-pairwise` calculates each pair once and uses atomic additions to update both bodies. [Source](src/gpu/pairwise.cu)
+- `gpu-pairwise-tiled` groups pairs in 2D tiles, 16 × 16 by default. Each block adds up contributions in shared memory before writing them with atomics. [Source](src/gpu/pairwise_tiled.cu)
+- `gpu-warp-shuffle` shares source positions and masses between the threads in a warp using their registers. Use a block size divisible by 32. [Source](src/gpu/warp_shuffle.cu)
+- `gpu-barnes-hut` groups distant bodies in an octree to approximate their effect. The opening angle is fixed at 0.5. Compare the accelerations with an all-pairs solver before comparing speeds. Use a block size divisible by 32. [Source](src/gpu/barnes_hut.cu)
 
-### Naive AoS baselines
-
-`cpu-naive` and `gpu-naive` store each body's position, velocity and
-mass in one `Body` object. The objects form an array of structures (AoS).
-Consecutive GPU threads read the same coordinate from different objects,
-so those reads are spaced by `sizeof(Body)` bytes. [CUDA strided accesses](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#strided-accesses)
-
-Both variants use the same direct force calculation and advance the bodies
-on the CPU. The GPU variant uses one thread per target body. For each force
-call, it uploads the body array and reads back the accelerations. Its two
-timings cover the kernel alone and the kernel with those transfers.
+CUDA runs use 256 threads per block by default. `--tiles` tries tile sizes
+8, 16 and 32 where the tile size can be set. `--blocks` tries block sizes
+256, 512 and 1024. Use `--dry-run` with the sweep form to preview the result
+files without a CUDA build.
 
 ### Results and timing
 
@@ -165,13 +166,10 @@ Each run replaces `results/<variant>.json`. The summary contains `algo`,
 `nbodies`, `steps`, `compute_seconds`, `compute_with_transfer_seconds`,
 `simulated_time_per_step` and `energy_delta`.
 
-- For CPU variants, both timing fields measure the initial force calculation and the integration steps.
-- For `gpu-naive` and `gpu-coalesced-access`, `compute_seconds` is the sum of the CUDA force kernel timings. The second field also includes the transfers for each force call.
-- For `gpu-pairwise` and `gpu-pairwise-tiled`, the two timings also include clearing the GPU acceleration arrays before each force calculation.
-- For `gpu-optim` and `gpu-advanced-optim`, `compute_seconds` covers the initial force calculation and integration on the GPU. The second field also includes the initial upload.
-
-Energy checks run outside the measured intervals, including the downloads
-used to check energy in the two GPU integration variants.
+- **CPU variants.** Both timing fields cover the first force calculation and the integration steps.
+- **GPU forces with CPU integration.** `compute_seconds` adds up the force calls on the GPU. The transfer field also counts copies to and from the GPU. The two pairwise variants include the time spent clearing their output arrays in both fields.
+- **Tiled resident.** The compute field includes the initial force calculation and GPU integration. The second field adds the first upload. We download the checkpoints for energy checks outside these intervals.
+- **Barnes–Hut.** The compute field times the steps after the initial tree and forces are set up. The second field spans the initial upload through the last energy check, including the checkpoint downloads and energy diagnostics.
 
 ### Energy checks
 
@@ -188,16 +186,15 @@ exceeds the limit saves its JSON and exits with status 2.
 ## 7. Plot benchmark results
 
 ```sh
-scripts/plot_benchmarks.py results/gpu-naive.json results/gpu-coalesced-access.json
+scripts/plot_benchmarks.py results/gpu-separate-arrays.json results/gpu-coalesced-tiled.json
 
-# Comparison of Houda's two GPU integration variants
-scripts/plot_benchmarks.py results/gpu-optim.json results/gpu-advanced-optim.json
+# Compare the reported timings for the two tiled variants
+scripts/plot_benchmarks.py results/gpu-coalesced-tiled.json results/gpu-tiled-resident.json
 ```
 
-The input files must share the same `nbodies` and `steps`. The script creates
-one PNG per JSON in `results/plots/`. The two points show the compute-only
-time and the time including transfers. The same y-axis scale is used across
-the images, and each algorithm has a fixed color. Plotting requires Python 3
+For these plots, use files with the same `nbodies` and `steps`. The script
+writes one PNG per JSON in `results/plots/`. It shows both timing fields on
+the same y-axis scale across all the plots. Plotting requires Python 3
 and gnuplot, available via `brew install gnuplot` on macOS or
 `sudo apt install gnuplot` on Debian/Ubuntu.
 

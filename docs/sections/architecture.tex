@@ -1,0 +1,40 @@
+\section{How the project fits together}
+The simulation lives in \file{Engine/}. We can run it from the terminal to measure execution time or from the browser to watch the bodies move. This tree shows the main folders and a selection of files. The CPU and GPU sections describe the individual algorithms.
+
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize,lineskip=-1pt]
+nbody-gpu/
+|-- Engine/
+|   |-- CMakeLists.txt
+|   |-- include/
+|   |   |-- state.hpp
+|   |   \-- initial_conditions.hpp
+|   \-- src/
+|       |-- main.cpp
+|       |-- common/
+|       |   |-- state.cpp
+|       |   |-- initial_conditions.cpp
+|       |   |-- simulation.cpp
+|       |   |-- diagnostics.cpp
+|       |   |-- benchmark.cpp
+|       |   \-- live.cpp
+|       |-- cpu/
+|       |   |-- naive.cpp
+|       |   \-- openmp.cpp
+|       \-- gpu/
+|           |-- naive.cu
+|           \-- barnes_hut.cu
+|-- front/
+\-- scripts/
+    |-- benchmark.sh
+    \-- plot_benchmarks.py
+\end{lstlisting}
+
+\subsection{The common engine files}
+\textbf{Where the bodies start.}
+\file{state.hpp} defines the arrays that hold positions, velocities and masses. Index \(i\) refers to the same body in every array. \file{state.cpp} checks these data, for example that all arrays have the same length. \file{initial_conditions.cpp} fills them with the starting values for the chosen scene.
+
+\textbf{How the bodies move.}
+\file{simulation.cpp} implements the three leapfrog updates from the introduction. Several algorithms share this loop and supply their own function to calculate gravity. \file{diagnostics.cpp} uses the current positions, velocities and masses to check quantities such as total energy. This gives us the same energy check whichever algorithm moved the bodies.
+
+\textbf{How we run the engine.}
+For a timing run, \file{scripts/benchmark.sh} builds and runs the chosen algorithm. The engine uses \file{benchmark.cpp} to read options and write the results, which \file{plot_benchmarks.py} can turn into graphs. For the live view, \file{live.cpp} sends the changing body positions to the browser interface in \file{front/}.

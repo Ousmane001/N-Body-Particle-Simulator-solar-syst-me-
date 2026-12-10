@@ -1,0 +1,28 @@
+\subsection{Warp communication and approximate gravity}
+
+\subalgo{Share sources within a warp}{gpu-warp-shuffle}
+A CUDA warp has 32 lanes. Each lane owns one target and loads one source's coordinates and mass into registers. The lanes then take turns broadcasting their source with \file{__shfl_sync}. After 32 broadcasts, every active target has used all the sources in that group. The warp moves on to the next group and writes the final accelerations after the last group.
+
+Compare this with \texttt{gpu-coalesced-tiled}. Both load consecutive sources and reuse them. The tiled version shares one copy across a block and synchronizes its threads. The shuffle version shares register values within one warp, so different warps fetch their own groups. The implementation requires a block size divisible by 32.
+
+\subalgo{Barnes--Hut with a three-dimensional octree}{gpu-barnes-hut}
+All the previous variants still visit every physical pair. Barnes--Hut asks whether a distant group of bodies can act like a single source. The code finds a bounding cube, inserts the bodies into an octree, then computes each node's total mass and centre of mass. Splitting a cube gives eight children. We rebuild the tree for the new positions when we need a fresh acceleration.
+
+For each target, a thread walks the tree. If a node of width \(s\) is at distance \(d\) from the target to its centre of mass, we accept it when \(s/d<\theta\), with \(\theta=0.5\) in our code. Otherwise we visit its children. At a leaf, we use the individual body and skip the target itself.
+
+\begin{center}
+\begin{tikzpicture}[scale=.84,font=\small]
+\draw[ink,thick] (0,0) rectangle (4,4);
+\draw[ink] (2,0)--(2,4) (0,2)--(4,2) (0,1)--(2,1) (1,0)--(1,2);
+\fill[pale] (2.03,2.03) rectangle (3.97,3.97);
+\foreach \x/\y in {.35/.35,1.52/.56,.55/1.53,2.5/2.5,2.9/3.15,3.54/2.89,3.39/3.46}
+  \fill[ink] (\x,\y) circle (.075);
+\draw[sea,very thick] (3.1,3.0) circle (.16);
+\draw[sea,very thick] (.35,.35) circle (.16);
+\draw[patharrow] (5.0,3.2)--(3.35,3.03);
+\node[anchor=west] at (5,3.2) {Far group: use its centre of mass.};
+\draw[patharrow] (5,1.0)--(.57,.4);
+\node[anchor=west] at (5,1.0) {Target: open nearby cells.};
+\end{tikzpicture}
+\end{center}
+The sketch shows a two-dimensional slice. For a well-distributed cluster, tree construction and traversal typically take about \(O(N\log N)\) work. The gain depends on the distribution, and different threads can follow different paths. We therefore need both timing and accuracy checks when comparing this approximation with an all-pairs reference.

@@ -1,18 +1,21 @@
-# Live CPU connection
+# How the browser talks to the CPU engine
 
-- `server.mjs` starts one local C++ process and forwards its JSON lines over HTTP events.
-- `client.ts` receives those events and sends Play/Pause/Restart/Speed commands.
-- `types.ts` describes the metadata and current positions consumed by the renderer.
-- `data/solar-bodies.json` contains static names, textures and visual radii only.
+The relay starts `build/nbody_cpu` and sends it commands such as `step 10`.
+The engine replies with one JSON message per line. The relay forwards the
+messages to the browser as Server-Sent Events, and the renderer uses the
+positions to draw each frame.
 
-There are no force calculations in this directory. The C++ executable owns
-positions, velocities, masses, physical parameters and the integration clock.
-The renderer only interpolates incoming positions for a smoother display.
+- [server.mjs](server.mjs) starts the engine and forwards messages.
+- [client.ts](client.ts) listens for updates and sends the browser controls.
+- [types.ts](types.ts) describes the messages and frame data.
+- [solar-bodies.json](data/solar-bodies.json) stores display details such as names, textures and visual sizes.
 
-The relay retains the initial metadata and the most recent update for a new
-connection. It does not retain a trajectory. It allows only one outstanding
-work request and pauses when the last browser disconnects.
+The relay asks for one batch at a time. Pause stops it from asking for the next
+batch. Restart starts a new engine process with the current settings. A new
+browser connection gets the initial scene data and the latest update, and the
+relay pauses when the last browser disconnects.
 
-The live endpoints are `/api/events`, `/api/session`, `/api/play`, `/api/pause`,
-`/api/reset`, `/api/speed` and `/api/health`. They are local-only and are
-proxied through Vite. Their commands cannot select an arbitrary executable.
+Vite forwards `/api` calls to the relay at `127.0.0.1:8787`.
+
+- **GET** `/api/events` for live updates and `/api/health` for a status check.
+- **POST** `/api/session`, `/api/play`, `/api/pause`, `/api/reset` and `/api/speed` for the controls.

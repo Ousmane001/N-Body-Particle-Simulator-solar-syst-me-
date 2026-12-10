@@ -1,5 +1,5 @@
 // Direct CPU forces with one object per body.
-#include "naive_aos.hpp"
+#include "naive_benchmark.hpp"
 #include <cmath>
 #include <iostream>
 

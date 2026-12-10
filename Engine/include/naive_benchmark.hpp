@@ -1,4 +1,4 @@
-// Body layout and CPU integration shared by the two AoS baselines.
+// Body layout and CPU integration shared by the two naive baselines.
 #pragma once
 
 #include "benchmark.hpp"

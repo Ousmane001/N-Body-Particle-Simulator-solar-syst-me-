@@ -1,8 +1,9 @@
 # N-Body Simulation
 
-This project simulates bodies moving under gravity. The React/Three.js interface
-displays the CPU simulation live. A separate benchmark runs the same star
-cluster on CPU and CUDA and records the computation times.
+We built an N-body simulator to see how bodies move under gravity and to compare
+CPU and CUDA implementations. The browser shows the CPU simulation live.
+For our benchmarks, we start from the same star cluster and save the timings
+and energy change in JSON files.
 
 ## 1. Install the tools
 
@@ -54,15 +55,17 @@ cd nbody-gpu
 scripts/benchmark.sh cpu-naive --body 1024 --steps 20
 ```
 
-The script builds the AoS CPU baseline, runs the `cluster` scenario and
-writes `results/cpu-naive.json`.
-
-The pairwise CPU version calculates each pair once and can split the work
-across multiple threads. Its result goes to `results/cpu-pairwise.json`.
+This builds the CPU baseline, runs the cluster scenario and saves
+`results/cpu-naive.json`. Try the same setup with separate arrays, OpenMP or
+the pairwise calculation. The pairwise version calculates each pair once.
 
 ```sh
+scripts/benchmark.sh cpu-separate-arrays --body 1024 --steps 20
+scripts/benchmark.sh cpu-openmp --body 1024 --steps 20 --threads 4
 scripts/benchmark.sh cpu-pairwise --body 1024 --steps 20 --threads 4
 ```
+
+CMake prints a warning if it builds the single-thread fallback for OpenMP.
 
 For a manual build, the executables go into `build/`.
 
@@ -73,7 +76,7 @@ cmake --build build --parallel
 
 ## 3. Start the live interface
 
-From the repository root.
+From the repository root, go into `front/` and start the app.
 
 ```sh
 cd front
@@ -81,11 +84,10 @@ npm ci
 npm run dev
 ```
 
-The startup command builds the engine and starts the local relay and
-frontend. The default address is [http://127.0.0.1:5173/](http://127.0.0.1:5173/).
-It offers a solar system, star cluster, spiral galaxy and galaxy collision.
-The displayed time is simulated time, calculated as the number of steps
-times the length of one step.
+The startup command builds the engine and starts the relay and frontend. You
+can choose a solar system, a star cluster, a spiral galaxy or a galaxy
+collision. The time shown is the number of simulation steps multiplied by the
+length of each step. [Open the live interface](http://127.0.0.1:5173/)
 
 ### Optional frontend checks
 
@@ -116,16 +118,23 @@ nvidia-smi
 nvcc --version
 ```
 
-From the repository root, the CUDA runs use the same number of bodies and
-steps as the CPU run above.
+From the repository root, start with these three. Keep the body count and
+number of steps the same so you can compare the runs.
 
 ```sh
 scripts/benchmark.sh gpu-naive --body 1024 --steps 20
-scripts/benchmark.sh gpu-coalesced-access --body 1024 --steps 20
-scripts/benchmark.sh gpu-optim --body 1024 --steps 20
-scripts/benchmark.sh gpu-advanced-optim --body 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise --body 1024 --steps 20
-scripts/benchmark.sh gpu-pairwise-tiled --body 1024 --steps 20
+scripts/benchmark.sh gpu-separate-arrays --body 1024 --steps 20
+scripts/benchmark.sh gpu-coalesced-tiled --body 1024 --steps 20
+```
+
+The second and third runs use the same data layout, transfers and CPU
+integration, so we can see what tiling changes. The engine guide lists all
+ten GPU variants, including Barnes–Hut and warp shuffle. [Benchmark variants](Engine/README.md#6-benchmark-variants)
+
+To see which files a sweep would create, try the preview command.
+
+```sh
+scripts/benchmark.sh gpu tiled-configurable --tiles --blocks --dry-run
 ```
 
 ## 5. Plot the results
@@ -140,14 +149,12 @@ After the CUDA runs, the same script can compare the results. The JSON
 files must have the same body count and step count.
 
 ```sh
-scripts/plot_benchmarks.py results/cpu-naive.json results/gpu-naive.json \
-  results/gpu-coalesced-access.json results/gpu-optim.json results/gpu-advanced-optim.json
+scripts/plot_benchmarks.py results/gpu-separate-arrays.json results/gpu-coalesced-tiled.json
 ```
 
-The script saves one PNG per input in `results/plots/`. Each line joins the
-compute-only time and the time including transfers. CPU variants use shades
-of blue, and GPU variants use warmer colors. The y-axis scale is shared
-across the images from the same run.
+The script saves one PNG per input in `results/plots/`. Each plot shows the
+compute time and the time with transfers. The plots use the same y-axis scale,
+and the exact timing interval depends on the variant. [What we time](Engine/README.md#results-and-timing)
 
 ### Plot runtime as the number of bodies grows
 
@@ -176,8 +183,8 @@ Repeat runs with the same settings to plot their median at each point.
 - `front/` contains the React interface and the relay that starts the CPU engine. [Frontend guide](front/README.md)
 - `scripts/` contains the benchmark runner and the plot script.
 
-The engine guide covers the force equation, the integration steps, the CUDA
-variants and the timing and energy measurements. [Numerical implementation](Engine/README.md#2-direct-gravity)
+The engine guide explains how we calculate gravity and move the bodies at each
+step. [Gravity calculation](Engine/README.md#2-gravity-calculation)
 
 ## Attribution
 

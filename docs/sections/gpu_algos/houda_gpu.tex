@@ -1,0 +1,20 @@
+\subsection{Tuning tiles, sharing sums and keeping state on the GPU}
+
+\subalgo{Choose the tile width separately}{gpu-tiled-configurable}
+In the coalesced tiled kernel, changing the block size changes the tile width too. Here we can choose them independently. A block still owns a group of targets, and each target thread still sums every source. Threads cooperate to fill four shared arrays for \(x,y,z,m\). If the tile is wider than the block, a loading thread picks up more sources in strides of one block. If the tile is narrower, only part of the block loads it, then all active target threads use it.
+
+At a fixed block size, a wider tile needs more shared memory but covers the sources in fewer rounds. Comparing tile widths at the same \(N\) lets us study that trade-off without changing the number of target threads in a block.
+
+\subalgo{Use a whole block for one target}{gpu-block-reduction}
+This version changes what a thread is responsible for. One block owns a single target \(i\). Within each source tile, its threads split the sources and accumulate partial sums. They then place their three partial components in shared memory and reduce them in a tree. Thread zero writes the final vector for body \(i\). With four partial vectors, the reduction looks like this:
+\[
+  (s_0,s_1,s_2,s_3)
+  \ \longrightarrow\ (s_0+s_2,\ s_1+s_3)
+  \ \longrightarrow\ \mathbf a_i .
+\]
+The implementation uses a power-of-two block size. It exposes parallelism inside a target, but adds synchronization. If the tile is much smaller than the block, some threads contribute zero. This makes the combination of tile and block size particularly important here.
+
+\subalgo{Keep the simulation on the device}{gpu-tiled-resident}
+The force calculation still uses shared source tiles. The change is where we advance the bodies. We upload the initial positions, velocities and masses, compute the first acceleration, and run both kicks and the drift on the GPU. The positions and velocities stay in GPU memory between steps. This is what we mean by \emph{resident}. At each scheduled energy check (a checkpoint), we copy the current state back to the CPU.
+
+Compare this with \texttt{gpu-tiled-configurable} over several steps. The force-only version returns accelerations to the CPU each time. The resident version can keep working between checkpoints. When reading the two times we also account for the difference between timing one force kernel and timing a complete integration step.

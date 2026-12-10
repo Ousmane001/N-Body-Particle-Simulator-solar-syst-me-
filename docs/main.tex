@@ -1,134 +1,112 @@
 \documentclass[a4paper,12pt]{report}
-
-% Packages pour la gestion des accents
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
-\usepackage[french]{babel}
-\usepackage{hyperref}
-
-
-% Package pour insérer des images et gérer l'arrière-plan
-\usepackage{graphicx}
-\usepackage{subcaption}
-\usepackage{background}
-
-% Marges
-\usepackage{geometry}
-\geometry{
-    a4paper,
-    left=2.5cm,
-    right=2.5cm,
-    top=3cm,
-    bottom=3cm,
-}
-
-\usepackage{seqsplit}
-
-% Package pour changer l'espacement entre les lignes
-\usepackage{setspace}
-\onehalfspacing % 1.5x espacement
-
-% Configuration de l'image en arrière-plan
-\backgroundsetup{
-    scale=1, % Échelle de l'image
-    color=black, % Couleur du fond (ici noir, mais peut être ajusté)
-    opacity=0.055, % Opacité (1 = opaque, 0 = transparent)
-    angle=0, % Angle de l'image
-    position=current page.south, % Position de l'image (en bas de page)
-    vshift=15cm, % Ajuste la hauteur
-    hshift=0cm, % Ajuste la largeur
-    contents={\includegraphics[width=\paperwidth]{../assets/logoEnsimag.png}} % Image à insérer
-}
-
+\usepackage[hmargin=2.5cm,vmargin=3cm]{geometry}
+\usepackage[english]{babel}
+\usepackage{setspace,needspace}
+\onehalfspacing
+\usepackage{amsmath,graphicx,tikz,listings}
+\usetikzlibrary{positioning,arrows.meta}
+% The shipout background is anchored at the top left of each physical page.
+\newsavebox{\watermarkbox}
+\AtBeginDocument{\sbox{\watermarkbox}{%
+  \tikz\node[inner sep=0pt,opacity=0.055]{%
+    \includegraphics[width=\paperwidth]{assets/logoEnsimag.png}};}}
+\AddToHook{shipout/background}{%
+  \put(0,\dimexpr15cm-\paperheight\relax){%
+    \raisebox{-.5\height}{\usebox{\watermarkbox}}}}
+\usepackage[hidelinks]{hyperref}
+\definecolor{ink}{HTML}{143952}
+\definecolor{sea}{HTML}{16746F}
+\definecolor{pale}{HTML}{EBF5F3}
+\definecolor{mist}{HTML}{EDF2F6}
+\hypersetup{colorlinks=true,linkcolor=ink,urlcolor=sea,
+  pdftitle={GPU-Accelerated N-Body Gravitational Simulation},
+  pdfauthor={Alpha Ousmane Diakite, Houda Rachini and Abdellah Bensalam}}
+\newcommand{\demourl}{https://drive.google.com/file/d/REPLACE-WITH-DEMO-ID/view}
+\setlength{\emergencystretch}{3em}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\renewcommand{\thesection}{\arabic{section}}
+\setcounter{secnumdepth}{3}
+\setcounter{tocdepth}{2}
+\raggedbottom
+\newcommand{\file}[1]{\texttt{\detokenize{#1}}}
+\AddToHook{cmd/section/before}{\Needspace{6\baselineskip}}
+\AddToHook{cmd/subsection/before}{\Needspace{5\baselineskip}}
+\newcommand{\subalgo}[2]{\Needspace{5\baselineskip}\subsubsection{#1}\texttt{#2}\par}
+\tikzset{box/.style={draw=sea,rounded corners=3pt,fill=pale,align=center,
+    font=\small,minimum height=9mm,inner xsep=7pt},
+    patharrow/.style={-{Stealth[length=2mm]},thick,draw=ink}}
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,
+  keepspaces=true,showstringspaces=false,backgroundcolor=\color{mist},
+  frame=single,rulecolor=\color{mist},framesep=4pt,xleftmargin=5pt,xrightmargin=5pt}
 \begin{document}
-\sloppy
-
-% Réinitialisation de la numérotation des sections à 1
-\setcounter{section}{0}  % Réinitialiser la numérotation des sections à 0
-\renewcommand{\thesection}{\arabic{section}}  % Modifier la numérotation des sections
-
-% Page de garde
+\hypersetup{pageanchor=false}
 \begin{titlepage}
+\setlength{\parskip}{0pt}
 \centering
-
-% --- Haut de page ---
-\begin{minipage}{0.48\textwidth}
-    \raggedright
-    \textbf{GRENOBLE-INP ENSIMAG}\\
-    \rule{3cm}{0.3pt}\\
-    INGÉNIERIE DES SYSTÈMES\\
-    D'INFORMATION\\
-    \rule{3cm}{0.3pt}\\
-    2A
-\end{minipage}
-\hfill
-\begin{minipage}{0.48\textwidth}
-    \raggedleft
-    \textbf{GRENOBLE-INP ENSIMAG}\\
-    \rule{3cm}{0.3pt}\\
-    INFORMATION SYSTEMS\\
-    ENGINEERING\\
-    \rule{3cm}{0.3pt}\\
-    2A
+\begin{minipage}[t]{0.48\textwidth}
+  \raggedright
+  \textbf{MASTER AI}\\
+  \rule{3cm}{0.3pt}\\
+  ARTIFICIAL\\
+  INTELLIGENCE\\
+  \rule{3cm}{0.3pt}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}
+  \raggedleft
+  \textbf{GRENOBLE INP -- ENSIMAG}\\
+  \rule{3cm}{0.3pt}\\
+  ENGINEERING SCHOOL\\
+  GRENOBLE, FRANCE\\
+  \rule{3cm}{0.3pt}
 \end{minipage}
 
-\vspace{1.5cm}
-    
-% --- Logo ---
-\includegraphics[width=0.25\textwidth]{assets/logoEnsimag.png}
-
+\vspace{1.0cm}
+\includegraphics[width=0.25\textwidth]{assets/logoEnsimag.png}\par
 \vspace{1.5cm}
 
-% --- Titre principal ---
-{\Large \textbf{ÉCOLE NATIONALE SUPÉRIEURE D’INFORMATIQUE ET DE MATHÉMATIQUES APPLIQUÉES DE GRENOBLE}}\\[1.2cm]
-
-{\huge \textbf{PROJET GL}}\\[0.8cm]
-
-\hrule height 0.8pt
+{\Large\bfseries HIGH PERFORMANCE AND GPU COMPUTING\par}
+\vspace{1.2cm}
+{\huge\bfseries GPU-Accelerated N-Body \\Gravitational Simulation\par}
 \vspace{0.8cm}
-{\Large \textbf{DOCUMENTATION DE CONCEPTION}}\\[0.8cm]
+\hrule height 0.8pt
+\vspace{0.6cm}
+{\Large\bfseries AN EXPERIMENTAL STUDY OF\\THE \(N\)-BODY PROBLEM\par}
+\vspace{0.8cm}
 \hrule height 0.8pt
 
 \vfill
-
-% --- Auteurs et encadrant ---
-\begin{minipage}{0.48\textwidth}
-    \raggedright
-    \textbf{Réalisé par :}\\[0.2cm]
-    DIAKITE Alpha Ousmane\\
-    DREUILLE Nathan\\
-    FLISS Yassine\\
-    KOSSI Yao David\\
-    OUDRHIRI IDRISSI Safwane
-\end{minipage}
-\hfill
-\begin{minipage}{0.48\textwidth}
-    \raggedleft
-    \textbf{CLIENT :}\\[0.2cm]
-    FREIRE MARCO
+\begin{minipage}[t]{0.48\textwidth}
+  \raggedright
+  \textbf{Project team}\\[0.2cm]
+  Alpha Ousmane Diakite\\
+  Houda Rachini\\
+  Abdellah Bensalam
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}
+  \raggedleft
+  \textbf{Course instructor}\\[0.2cm]
+  Christophe Picard
 \end{minipage}
 
 \vspace{2cm}
-
-\textbf{Année académique : 2025--2026}
-
+\textbf{Academic year 2025--2026}
 \end{titlepage}
-
-
-\newpage
-
-
-
-% Table des matières
+\hypersetup{pageanchor=true}
 \tableofcontents
-
-\newpage
-
-% sections du document 
-\input{Documentation Conception/sections/etape_A}
-\input{Documentation Conception/sections/etape_B}
-\input{Documentation Conception/sections/etape_C}
-
-
-
+\clearpage
+\input{sections/intro}
+\clearpage
+\input{sections/architecture}
+\section{CPU algorithms}
+\input{sections/cpu_algos/ousmane_cpu}
+\input{sections/cpu_algos/bensalam_cpu}
+\section{GPU algorithms}
+\input{sections/gpu_algos/ousmane_gpu}
+\input{sections/gpu_algos/houda_gpu}
+\input{sections/gpu_algos/bensalam_gpu}
+\input{sections/tests_method}
+\clearpage
+\input{sections/algo_compar}
+\input{sections/conclusion}
 \end{document}

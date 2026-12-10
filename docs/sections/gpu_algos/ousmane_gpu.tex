@@ -1,0 +1,44 @@
+\subsection{From body records to shared tiles}
+\subalgo{One GPU thread per body}{gpu-naive}
+We use CUDA to run a function, called a \emph{kernel}, on many GPU threads at once. Thread \(i\) reads body \(i\), loops over every source record, and writes one acceleration vector. Each thread writes to its own output slot. Compared with \texttt{cpu-naive}, many target loops can now run at once. The CPU still updates the positions and velocities. Each force call sends full body records to the GPU and brings accelerations back, so a short kernel can still have a noticeable transfer cost.
+
+\subalgo{Read coordinates from separate arrays}{gpu-separate-arrays}
+We keep one target per thread and store the coordinates and mass in four arrays. Neighbouring threads read neighbouring target coordinates and write neighbouring output components. The GPU can combine these accesses into fewer memory transactions. The GPU runs threads in groups of 32 called \emph{warps}. During the inner loop, the active threads in a warp request the same source index \(j\). This version reads sources from the main GPU memory, called global memory. Compared with the naive version, it also sends fewer input fields per force call.
+
+\subalgo{Load a tile once per block}{gpu-coalesced-tiled}
+CUDA groups threads into blocks. The threads in a block can all read and write a small area called shared memory. Together they load a batch of consecutive sources (a \emph{tile}) into this area, one source per thread. These adjacent loads are what we mean by \emph{coalesced}. Each thread waits until all the loads have finished. After this barrier, every target in the block uses all the sources in the tile. A second barrier lets the block safely reuse the space for the next tile. Here the number of sources in a tile equals the number of threads in the block.
+
+\begin{center}
+\begin{tikzpicture}[node distance=7mm]
+\node[box] (g) {Global arrays\\sources \(j,\ldots,j+B-1\)};
+\node[box,right=of g] (s) {Shared memory\\one tile of \(B\) sources};
+\node[box,below=of s] (t) {\(B\) target threads\\each reads the whole tile};
+\draw[patharrow] (g)--(s);
+\draw[patharrow] (s)--(t);
+\end{tikzpicture}
+\end{center}
+For example, with 256 active threads a full tile supplies \(256\times256\) target--source visits from 256 loaded source records before we skip self-interactions. Against \texttt{gpu-separate-arrays}, we can test whether this reuse pays for the two barriers.
+
+\subsection{Using pair symmetry on the GPU}
+\subalgo{Atomic updates for each pair}{gpu-pairwise}
+As in the CPU pairwise version, thread \(i\) visits only \(j>i\). It uses the same displacement for two contributions and adds both to the output with atomic operations. An atomic addition protects a component when several threads update the same body. This halves the distance evaluations, but each pair now needs six atomic additions, and threads with small \(i\) have more work. This is the trade-off we test against the one-target-per-thread kernels.
+
+\subalgo{Combine pair updates inside a tile}{gpu-pairwise-tiled}
+We divide the pair matrix into square tiles. A block below the diagonal returns immediately. On the diagonal, the block keeps only \(i<j\). Each remaining block loads its two groups of bodies and saves the common direction of each valid pair in shared memory. It then sums the contributions along each row and column before updating global memory. Several pairs in the same tile can now share one atomic addition per body component. The extra local storage grows with the square of the tile width.
+
+\begin{center}
+\begin{tikzpicture}[x=.75cm,y=-.75cm,font=\small]
+\foreach \i in {0,...,3}{
+  \node at (-.5,\i+.5) {\i};
+  \node at (\i+.5,-.4) {\i};
+  \foreach \j in {0,...,3}{
+    \ifnum\i<\j \fill[pale] (\j,\i) rectangle +(1,1);\fi
+    \ifnum\i=\j \fill[sea!35] (\j,\i)--+ (1,0)--+(1,1)--cycle;\fi
+    \draw[ink!50] (\j,\i) rectangle +(1,1);
+  }}
+\node[anchor=west,align=left,text width=7cm] at (4.6,2)
+  {Rows and columns are groups of bodies.\\[2mm]
+   Above the diagonal, every pair in a tile counts. On the diagonal, only half the tile is needed.};
+\end{tikzpicture}
+\end{center}
+Comparing the two pairwise kernels keeps the same set of physical interactions. It changes how often threads write to global memory and how the triangular workload is split between blocks.

@@ -1,20 +1,14 @@
-#include <cuda_runtime.h>
+// Tiled forces and leapfrog integration with the simulation state resident on the GPU.
 #include "benchmark.hpp"
-#include "gpu.hpp"
+#include "cuda_support.cuh"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <iostream>
-#include <limits>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <vector>
 
 namespace {
-
 using Vector = nbody::Vec3;
+using namespace nbody::gpu;
 
 struct DevicePhysics {
     double gravitational_constant;
@@ -28,44 +22,10 @@ struct KernelConfig {
     unsigned int grid_size = 0; // 0 means automatic
 };
 
-struct DeviceState {
-    double* x;
-    double* y;
-    double* z;
-    double* vx;
-    double* vy;
-    double* vz;
-    double* mass;
-};
+using DeviceState = StateArrays;
+
 // In the constant memory
 __constant__ DevicePhysics physics_const;
-
-// 2. CUDA error handling and memory allocation
-
-void check_cuda(cudaError_t error, const char* operation) {
-    if (error != cudaSuccess) {
-        throw std::runtime_error(
-            std::string(operation) + ": " +
-            cudaGetErrorString(error)
-        );
-    }
-}
-
-template <typename T>
-auto device_buffer(unsigned int count) {
-    T* buffer = nullptr;
-
-    check_cuda(
-        cudaMalloc(&buffer, sizeof(T) * count),
-        "Allocate GPU memory"
-    );
-
-    return std::unique_ptr<T, decltype(&cudaFree)>(
-        buffer, cudaFree
-    );
-}
-
-// 3. 1D tiled acceleration kernel
 
 __global__ void calculate_acceleration_tiled(
     const DeviceState bodies,
@@ -228,209 +188,30 @@ __global__ void finish_kick(
     bodies.vz[i] += half_dt * acceleration[i].z;
 }
 
-// 6. CUDA event wrapper
-
-class Event {
-public:
-    Event() {
-        check_cuda(
-            cudaEventCreate(&event_),
-            "Create CUDA event"
-        );
-    }
-
-    ~Event() {
-        cudaEventDestroy(event_);
-    }
-
-    Event(const Event&) = delete;
-    Event& operator=(const Event&) = delete;
-
-    void record() const {
-        check_cuda(
-            cudaEventRecord(event_),
-            "Record CUDA event"
-        );
-    }
-
-    void wait() const {
-        check_cuda(
-            cudaEventSynchronize(event_),
-            "Wait for CUDA event"
-        );
-    }
-
-    double seconds_since(const Event& start) const {
-        float milliseconds = 0.0f;
-
-        check_cuda(
-            cudaEventElapsedTime(
-                &milliseconds,
-                start.event_,
-                event_
-            ),
-            "Read CUDA event time"
-        );
-
-        return milliseconds / 1000.0;
-    }
-
-private:
-    cudaEvent_t event_ = nullptr;
-};
-
-// 7. GPU simulation
-
 class GpuSimulation {
 
 public:
 
-    GpuSimulation(
-        unsigned int count,
-        nbody::Parameters physics,
-        KernelConfig config
-    )
-        : count_(count),
-          config_(config),
-          physics_(physics),
-
-          x_(device_buffer<double>(count)),
-          y_(device_buffer<double>(count)),
-          z_(device_buffer<double>(count)),
-
-          vx_(device_buffer<double>(count)),
-          vy_(device_buffer<double>(count)),
-          vz_(device_buffer<double>(count)),
-
-          mass_(device_buffer<double>(count)),
-
-          acceleration_(device_buffer<Vector>(count))
-    {
-        if (count_ == 0) {
-            throw std::invalid_argument(
-                "The number of bodies must be positive."
-            );
-        }
-
-        if (config_.tile_size == 0 ||
-            config_.block_size == 0) {
-            throw std::invalid_argument(
-                "Tile size and block size must be positive."
-            );
-        }
-
-        // Automatically calculate grid size if not specified.
-        const unsigned int minimum_grid =
-            (count_ + config_.block_size - 1)
-            / config_.block_size;
-
-        if (config_.grid_size == 0) {
-            config_.grid_size = minimum_grid;
-        }
-
-        if (config_.grid_size < minimum_grid) {
-            throw std::invalid_argument(
-                "Grid size is too small to process all bodies."
-            );
-        }
-
-        // Validate block size against GPU limits.
-        int device = 0;
-        int max_threads = 0;
-        int max_shared_memory = 0;
-
-        check_cuda(cudaGetDevice(&device), "Get CUDA device");
-
-        check_cuda(
-            cudaDeviceGetAttribute(
-                &max_threads,
-                cudaDevAttrMaxThreadsPerBlock,
-                device
-            ),
-            "Get maximum threads per block"
-        );
-
-        check_cuda(
-            cudaDeviceGetAttribute(
-                &max_shared_memory,
-                cudaDevAttrMaxSharedMemoryPerBlock,
-                device
-            ),
-            "Get maximum shared memory"
-        );
-
-        if (config_.block_size > static_cast<unsigned int>(max_threads)) {
-            throw std::invalid_argument(
-                "Block size exceeds the GPU limit."
-            );
-        }
-
-        const std::size_t shared_bytes =
-            4ULL * config_.tile_size * sizeof(double);
-
-        if (shared_bytes > max_shared_memory) {
-            throw std::invalid_argument(
-                "Tile size requires too much shared memory."
-            );
-        }
+    GpuSimulation(unsigned int count, nbody::Parameters physics, KernelConfig config)
+        : count_(count), config_(config), physics_(physics),
+          x_(device_buffer<double>(count)), y_(device_buffer<double>(count)),
+          z_(device_buffer<double>(count)), vx_(device_buffer<double>(count)),
+          vy_(device_buffer<double>(count)), vz_(device_buffer<double>(count)),
+          mass_(device_buffer<double>(count)), acceleration_(device_buffer<Vector>(count)) {
+        if (count_ == 0 || config_.tile_size == 0)
+            throw std::invalid_argument("Body count and tile size must be positive.");
+        validate_launch(static_cast<int>(config_.block_size), 4ULL * config_.tile_size * sizeof(double));
+        const auto minimum_grid = (count_ + config_.block_size - 1) / config_.block_size;
+        if (config_.grid_size == 0) config_.grid_size = minimum_grid;
+        if (config_.grid_size < minimum_grid)
+            throw std::invalid_argument("Grid size is too small to process all bodies.");
     }
 
-    // Upload initial state: CPU SoA -> GPU SoA
-
     void upload(const nbody::State& state) {
-
         state.validate();
-
-        if (state.size() != count_) {
-            throw std::invalid_argument(
-                "State size does not match GPU simulation size."
-            );
-        }
-
-        const std::size_t bytes =
-            count_ * sizeof(double);
-
-        check_cuda(
-            cudaMemcpy(x_.get(), state.x.data(), bytes,
-                       cudaMemcpyHostToDevice),
-            "Upload x"
-        );
-
-        check_cuda(
-            cudaMemcpy(y_.get(), state.y.data(), bytes,
-                       cudaMemcpyHostToDevice),
-            "Upload y"
-        );
-
-        check_cuda(
-            cudaMemcpy(z_.get(), state.z.data(), bytes,
-                       cudaMemcpyHostToDevice),
-            "Upload z"
-        );
-
-        check_cuda(
-            cudaMemcpy(vx_.get(), state.vx.data(), bytes,
-                       cudaMemcpyHostToDevice),
-            "Upload vx"
-        );
-
-        check_cuda(
-            cudaMemcpy(vy_.get(), state.vy.data(), bytes,
-                       cudaMemcpyHostToDevice),
-            "Upload vy"
-        );
-
-        check_cuda(
-            cudaMemcpy(vz_.get(), state.vz.data(), bytes,
-                       cudaMemcpyHostToDevice),
-            "Upload vz"
-        );
-
-        check_cuda(
-            cudaMemcpy(mass_.get(), state.mass.data(), bytes,
-                       cudaMemcpyHostToDevice),
-            "Upload mass"
-        );
+        if (state.size() != count_)
+            throw std::invalid_argument("State size does not match GPU simulation size.");
+        upload_state(state, device_state());
     }
 
     void upload_physics() {
@@ -497,54 +278,8 @@ public:
         }
     }
 
-    // Download GPU -> CPU
-
     void download(nbody::State& state) const {
-
-        const std::size_t bytes =
-            count_ * sizeof(double);
-
-        check_cuda(
-            cudaMemcpy(state.x.data(), x_.get(), bytes,
-                       cudaMemcpyDeviceToHost),
-            "Download x"
-        );
-
-        check_cuda(
-            cudaMemcpy(state.y.data(), y_.get(), bytes,
-                       cudaMemcpyDeviceToHost),
-            "Download y"
-        );
-
-        check_cuda(
-            cudaMemcpy(state.z.data(), z_.get(), bytes,
-                       cudaMemcpyDeviceToHost),
-            "Download z"
-        );
-
-        check_cuda(
-            cudaMemcpy(state.vx.data(), vx_.get(), bytes,
-                       cudaMemcpyDeviceToHost),
-            "Download vx"
-        );
-
-        check_cuda(
-            cudaMemcpy(state.vy.data(), vy_.get(), bytes,
-                       cudaMemcpyDeviceToHost),
-            "Download vy"
-        );
-
-        check_cuda(
-            cudaMemcpy(state.vz.data(), vz_.get(), bytes,
-                       cudaMemcpyDeviceToHost),
-            "Download vz"
-        );
-
-        check_cuda(
-            cudaMemcpy(state.mass.data(), mass_.get(), bytes,
-                       cudaMemcpyDeviceToHost),
-            "Download mass"
-        );
+        download_state(state, device_state());
     }
 
 private:
@@ -595,37 +330,8 @@ private:
 
     nbody::Parameters physics_;
 
-    std::unique_ptr<double, decltype(&cudaFree)> x_{
-        device_buffer<double>(0)
-    };
-
-    std::unique_ptr<double, decltype(&cudaFree)> y_{
-        device_buffer<double>(0)
-    };
-
-    std::unique_ptr<double, decltype(&cudaFree)> z_{
-        device_buffer<double>(0)
-    };
-
-    std::unique_ptr<double, decltype(&cudaFree)> vx_{
-        device_buffer<double>(0)
-    };
-
-    std::unique_ptr<double, decltype(&cudaFree)> vy_{
-        device_buffer<double>(0)
-    };
-
-    std::unique_ptr<double, decltype(&cudaFree)> vz_{
-        device_buffer<double>(0)
-    };
-
-    std::unique_ptr<double, decltype(&cudaFree)> mass_{
-        device_buffer<double>(0)
-    };
-
-    std::unique_ptr<Vector, decltype(&cudaFree)> acceleration_{
-        device_buffer<Vector>(0)
-    };
+    DeviceBuffer<double> x_, y_, z_, vx_, vy_, vz_, mass_;
+    DeviceBuffer<Vector> acceleration_;
 };
 
 } // namespace
@@ -634,9 +340,10 @@ private:
 int main(int argc, char** argv) {
     using namespace nbody;
     try {
-        const auto options = parse_options(argc, argv, true);
+        const auto options = parse_options(argc, argv, true, false, KernelConfig{}.tile_size);
         KernelConfig config;
         config.block_size = options.block_size;
+        config.tile_size = options.tile_size;
 
         const auto initial = make_initial_conditions(options.initial, options.physics);
         EnergyReport report(diagnostics(initial.state, options.physics).total_energy());
@@ -668,9 +375,9 @@ int main(int argc, char** argv) {
             report.observe(diagnostics(checkpoint, options.physics).total_energy());
             step += batch;
         }
-        return print_benchmark("gpu-optim", options, timings, report);
+        return print_benchmark("gpu-tiled-resident", options, timings, report);
     } catch (const std::exception& error) {
-        std::cerr << "nbody_gpu_optim: " << error.what() << '\n';
+        std::cerr << "nbody_gpu_tiled_resident: " << error.what() << '\n';
         return 1;
     }
 }

@@ -1,0 +1,4 @@
+\section{Conclusion}
+We started with a simple question: how much work does it take to move one star cluster forward by one step? With separate arrays, tiles and warp shuffles, we can compute the same interactions while changing how often a thread has to fetch a source. The pairwise versions save distance calculations, but their two-body updates need coordination. Barnes--Hut goes one step further and changes the answer slightly by grouping distant bodies.
+
+These differences shaped our experiments. To study shared memory, we can compare the two GPU kernels that use separate arrays with and without tiling. To study data transfers, we can compare a force-only kernel with a simulation that stays on the GPU. For Barnes--Hut we also need to ask how closely the simulated motion follows the all-pairs reference. The measurements on Nash will let us put numbers on these trade-offs.

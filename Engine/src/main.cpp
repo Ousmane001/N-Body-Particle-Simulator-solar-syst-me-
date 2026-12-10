@@ -9,24 +9,6 @@
 #ifdef NBODY_GPU_FORCE_VARIANT
 #include "gpu.hpp"
 
-namespace {
-// CUDA timing messages go to stderr so stdout contains the JSON result.
-class ForceLog {
-public:
-    ForceLog() : flags_(std::cout.flags()), precision_(std::cout.precision()),
-                 original_(std::cout.rdbuf(std::clog.rdbuf())) {}
-    ~ForceLog() {
-        std::cout.rdbuf(original_);
-        std::cout.flags(flags_);
-        std::cout.precision(precision_);
-    }
-
-private:
-    std::ios::fmtflags flags_;
-    std::streamsize precision_;
-    std::streambuf* original_;
-};
-} // namespace
 #endif
 
 int main(int argc, char** argv) {
@@ -44,15 +26,15 @@ int main(int argc, char** argv) {
     constexpr auto program = "nbody_cpu_openmp";
     constexpr bool gpu = false;
 #else
-    constexpr auto backend = "cpu-coalesced-access";
+    constexpr auto backend = "cpu-separate-arrays";
     constexpr auto program = "nbody_cpu";
     constexpr bool gpu = false;
 #endif
     try {
 #if defined(NBODY_CPU_PAIRWISE) || defined(NBODY_CPU_OPENMP)
         const auto options = parse_options(argc, argv, gpu, true);
-#elif defined(NBODY_GPU_PAIRWISE_TILED) || defined(NBODY_GPU_ADVANCED_OPTIM)
-        const auto options = parse_options(argc, argv, gpu, false, pairwise_default_tile_size);
+#elif defined(NBODY_GPU_TILE_SIZE)
+        const auto options = parse_options(argc, argv, gpu, false, NBODY_GPU_TILE_SIZE);
 #else
         const auto options = parse_options(argc, argv, gpu);
 #endif
@@ -61,8 +43,7 @@ int main(int argc, char** argv) {
         // The CPU advances time and calls the GPU whenever it needs new accelerations.
         CpuSimulation simulation(std::move(initial.state), options.physics,
             [&options](const State& state, const Parameters& physics, Acceleration& result) {
-                const ForceLog log;
-#if defined(NBODY_GPU_PAIRWISE_TILED) || defined(NBODY_GPU_ADVANCED_OPTIM)
+#if defined(NBODY_GPU_TILE_SIZE)
                 gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size), options.tile_size);
 #else
                 gpu_direct_acceleration(state, physics, result, static_cast<int>(options.block_size));
