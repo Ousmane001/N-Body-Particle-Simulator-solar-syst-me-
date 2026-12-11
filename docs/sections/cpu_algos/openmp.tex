@@ -1,4 +1,22 @@
 \subalgo{OpenMP}{cpu-openmp}
 Each target has \(N-1\) sources and its own output slot. This gives us a simple way to share the work. OpenMP divides the target indices between workers with a static schedule. Each worker reads the same position and mass arrays, calls the same inner loop as \texttt{cpu-separate-arrays}, and writes the acceleration of its own targets. No two workers need to update the same sum.
 
+For example, with four bodies and two threads, the work is split like this.
+
+\begin{center}
+\begin{tikzpicture}[node distance=7mm and 12mm]
+\node[box] (first) {Thread 0\\targets 0 and 1};
+\node[box,right=of first] (second) {Thread 1\\targets 2 and 3};
+\path (first.north)--(second.north) coordinate[midway] (middle);
+\node[box,above=8mm of middle] (input)
+  {Shared positions and masses\\bodies 0, 1, 2 and 3};
+\node[box,below=of first] (outfirst) {Writes \(\mathbf a_0,\mathbf a_1\)};
+\node[box,below=of second] (outsecond) {Writes \(\mathbf a_2,\mathbf a_3\)};
+\draw[patharrow] (input.south)--(first.north);
+\draw[patharrow] (input.south)--(second.north);
+\draw[patharrow] (first)--(outfirst);
+\draw[patharrow] (second)--(outsecond);
+\end{tikzpicture}
+\end{center}
+
 The clean comparison is therefore \texttt{cpu-separate-arrays} against \texttt{cpu-openmp} with one thread and then with several threads. This shows what the extra workers contribute for the same force calculation. Comparing OpenMP with \texttt{cpu-pairwise} at the same thread count asks a different question: is it cheaper to evaluate each distance twice, or to store and merge private sums? On a build without OpenMP support, the OpenMP executable runs the loop on a single thread.

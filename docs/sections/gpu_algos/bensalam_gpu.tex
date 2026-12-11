@@ -1,7 +1,23 @@
 \subsection{Warp communication and approximate gravity}
 
 \subalgo{Share sources within a warp}{gpu-warp-shuffle}
-A CUDA warp has 32 lanes. Each lane owns one target and loads one source's coordinates and mass into registers. The lanes then take turns broadcasting their source with \file{__shfl_sync}. After 32 broadcasts, every active target has used all the sources in that group. The warp moves on to the next group and writes the final accelerations after the last group.
+A CUDA warp is a group of 32 threads. Each thread works on one target body and loads the position and mass of one source body into its own registers. The threads then take turns sharing the source they loaded. With \file{__shfl_sync}, the other threads in the same warp can read those values directly from the thread that loaded them. Once all the sources in the group have been shared, the warp moves on to the next group. Each thread writes its target's acceleration at the end.
+
+The diagram shows one exchange. Thread 1 has loaded source 33, and the other threads shown use the same source for their own targets.
+
+\begin{center}
+\begin{tikzpicture}[x=2.8cm,y=1cm,font=\small]
+\node[box] (source) at (1,0) {Thread 1's registers\\source 33: position and mass};
+\draw[thick,draw=ink] (source.south)--(1,-1.15)
+  node[midway,right=5pt] {\file{__shfl_sync}};
+\draw[thick,draw=ink] (0,-1.15)--(2,-1.15);
+\foreach \x/\idx in {0/0,1/2,2/3} {
+  \node[box,minimum width=2.25cm] (target\idx) at (\x,-2.16)
+    {Thread \idx\\updates target \idx};
+  \draw[patharrow] (\x,-1.15)--(target\idx.north);
+}
+\end{tikzpicture}
+\end{center}
 
 Compare this with \texttt{gpu-coalesced-tiled}. Both load consecutive sources and reuse them. The tiled version shares one copy across a block and synchronizes its threads. The shuffle version shares register values within one warp, so different warps fetch their own groups. The implementation requires a block size divisible by 32.
 

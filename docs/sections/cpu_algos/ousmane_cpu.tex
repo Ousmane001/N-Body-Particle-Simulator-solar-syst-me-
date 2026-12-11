@@ -1,28 +1,71 @@
 \subsection{Data layout and pair symmetry}
 
 \subalgo{Naive loop over body records}{cpu-naive}
-For each target \(i\), we read its position once, loop over every other body \(j\), then write the three components of \(\mathbf a_i\). A body record keeps position, velocity and mass together. This makes the code easy to follow, but the force loop walks past velocity values it never uses. We keep this sequential version as our reference for the physics and the timing.
+For each target \(i\), we read its position once, loop over every other body \(j\), then write the three components of \(\mathbf a_i\). A body record keeps position, velocity and mass together. \textbf{The same field in two neighbouring bodies is spaced apart in memory.} For example, to go from one \(x\) coordinate to the next, the loop steps over the rest of the body record, including the velocity it never uses. On a GPU, this spacing matters when neighbouring threads read the same field from different bodies (\textbf{memory coalescing}). We keep this sequential version as our reference for the physics and the timing.
+
+The code stores the bodies in a \file{std::vector<Body>}. Each slot holds a whole \file{Body} in memory. The dashed arrows show the fields inside a slot.
+
+\begin{center}
+\begin{tikzpicture}[font=\small]
+\node[anchor=east] at (-1.35,0) {\file{bodies}};
+\foreach \x/\idx in {0/0,2.7/1,8.1/{N-1}} {
+  \node[draw=ink,fill=mist,minimum width=2.7cm,minimum height=8mm]
+    (slot) at (\x,0) {\(\mathrm{Body}_{\idx}\)};
+  \node[box,below=7mm of slot] (fields)
+    {position \(\mathbf r_{\idx}\)\\velocity \(\mathbf v_{\idx}\)\\mass \(m_{\idx}\)};
+  \draw[patharrow,dashed] (slot)--(fields);
+}
+\node[draw=ink,fill=mist,minimum width=2.7cm,minimum height=8mm] at (5.4,0) {\(\cdots\)};
+\end{tikzpicture}
+\end{center}
 
 \subalgo{Separate arrays for the same loop}{cpu-separate-arrays}
 We keep the same target loop and the same \(N(N-1)\) interactions. The difference is how we read the sources. All \(x\) coordinates are next to one another, and the same goes for \(y\), \(z\) and mass. Advancing \(j\) now gives the CPU four continuous streams of doubles. We split the loop at \(i\) to skip self-interaction without a branch inside either part. The regular access pattern also gives the compiler a chance to process several sources with vector instructions.
 
+The loop reads the four arrays below. Each row is a separate array. The same index in each array gives us a value for the same body.
+
 \begin{center}
-\begin{tikzpicture}[x=1.18cm,y=.66cm,font=\small]
-\node[anchor=east] at (-.2,0) {Body records};
-\foreach \x/\v in {0/{$\mathbf r_0$},1/{$\mathbf v_0$},2/{$m_0$},3/{$\mathbf r_1$},4/{$\mathbf v_1$},5/{$m_1$}}{
-  \draw[fill=mist,draw=white] (\x,0.42) rectangle +(1,-.84);
-  \node at (\x+.5,0) {\v};}
-\node[anchor=east] at (-.2,-1.4) {Separate arrays};
-\foreach \x/\v in {0/{$x_0$},1/{$x_1$},2/{$\cdots$},3/{$x_{N-1}$}}{
-  \draw[fill=pale,draw=white] (\x,-.98) rectangle +(1,-.84);
-  \node at (\x+.5,-1.4) {\v};}
-\node[anchor=west] at (4.1,-1.4) {one row per field};
+\begin{tikzpicture}[x=1.65cm,y=.73cm,font=\small]
+\foreach \col/\heading in {0/{Body 0},1/{Body 1},2/{\(\cdots\)},3/{Body \(N-1\)}} {
+  \node at (\col+.5,.67) {\heading};
+}
+\foreach \row/\label/\field in {0/{\(x\) position}/x,1/{\(y\) position}/y,2/{\(z\) position}/z,3/{Mass}/m} {
+  \node[anchor=east] at (-.14,-\row) {\label};
+  \foreach \col/\value in {0/{\field_0},1/{\field_1},2/{\cdots},3/{\field_{N-1}}} {
+    \ifnum\col=1
+      \fill[sea!22] (\col,-\row-.34) rectangle +(1,.68);
+    \else
+      \fill[pale] (\col,-\row-.34) rectangle +(1,.68);
+    \fi
+    \draw[ink!60] (\col,-\row-.34) rectangle +(1,.68);
+    \node at (\col+.5,-\row) {\(\value\)};
+  }
+}
 \end{tikzpicture}
 \end{center}
 
 \subalgo{Compute each pair once}{cpu-pairwise}
-Bodies \(i\) and \(j\) are the same distance apart whichever one we call the target. We visit only \(j>i\), calculate the displacement and inverse distance once, and update both accelerations. The two forces are equal and opposite. For the accelerations, we multiply by \(m_j\) on the \(i\) side and by \(m_i\) on the \(j\) side. Four bodies need just six distance evaluations:
-\[
- (0,1),\ (0,2),\ (0,3),\quad (1,2),\ (1,3),\quad (2,3).
-\]
+Bodies \(i\) and \(j\) are the same distance apart whichever one we call the target. We visit only \(j>i\), calculate the displacement and inverse distance once, and update both accelerations. The two forces are equal and opposite. For the accelerations, we multiply by \(m_j\) on the \(i\) side and by \(m_i\) on the \(j\) side. With four bodies, we calculate the distance for just the six shaded pairs.
+
+\begin{center}
+\begin{tikzpicture}[x=1.05cm,y=-.65cm,font=\small]
+\node at (2,-1) {Second body \(j\)};
+\node[rotate=90] at (-1.25,2) {First body \(i\)};
+\foreach \row in {0,...,3} {
+  \node at (-.35,\row+.5) {\row};
+  \node at (\row+.5,-.35) {\row};
+  \foreach \col in {0,...,3} {
+    \ifnum\row<\col
+      \fill[pale] (\col,\row) rectangle +(1,1);
+      \node at (\col+.5,\row+.5) {\((\row,\col)\)};
+    \fi
+    \draw[ink!50] (\col,\row) rectangle +(1,1);
+  }
+  \node[text=ink!65] at (\row+.5,\row+.5) {\(\times\)};
+}
+\node[box,text width=5.1cm,align=left,anchor=west] (example) at (4.65,1.35)
+  {For pair \((0,3)\), calculate the distance once. Use it to update \(\mathbf a_0\) and \(\mathbf a_3\).};
+\draw[patharrow] (example.west)--(3.92,.56);
+\end{tikzpicture}
+\end{center}
 In general the count falls to \(N(N-1)/2\). With several CPU workers, we hand out rows in turn because the first rows have the most pairs. Each worker writes to its own array of sums. We combine them at the end, trading some memory and a final pass for safe parallel updates.

@@ -9,11 +9,13 @@ git clone \
   nbody-gpu
 cd nbody-gpu
 \end{lstlisting}
-We adapted the browser interface from \href{https://github.com/researchingadi/N-Body-Particle-Simulator}{Adi's Neural Gravity Lab}, an open-source project under the MIT licence. We used it mainly to watch the solar system. The C++ engine advances the bodies, a relay forwards snapshots, and the browser draws them. Our project work focused on the engine and the experiments.
+We used \href{https://github.com/researchingadi/N-Body-Particle-Simulator}{Adi's Neural Gravity Lab} to watch the solar system simulation. The C++ engine advances the bodies, a relay forwards snapshots, and the browser draws them. Our project work focused on the engine and the experiments.
 \begin{lstlisting}
 (cd front && npm ci && npm run dev)
 \end{lstlisting}
-The development command builds the CPU engine and starts the relay and browser app. Open \href{http://127.0.0.1:5173/}{127.0.0.1:5173}, select the solar system and watch the orbits. The same setup also offers a star cluster, a spiral galaxy and a collision. \href{\demourl}{Watch the recorded solar-system demo on Google Drive.}
+The development command builds the CPU engine and starts the relay and browser app. Open \href{http://127.0.0.1:5173/}{127.0.0.1:5173}, select the solar system and watch the orbits. The same setup also offers a star cluster, a spiral galaxy and a collision.
+
+{\hypersetup{urlcolor=red}\href{\demourl}{\underline{Watch the recorded solar-system demo on Google Drive.}}}
 
 \subsection{Run one benchmark}
 Run these examples from the repository root. The script configures CMake, builds the selected target and runs the same cluster scenario with the default seed of 42. A single run writes \file{results/<variant>.json} and replaces the previous single result for that variant.

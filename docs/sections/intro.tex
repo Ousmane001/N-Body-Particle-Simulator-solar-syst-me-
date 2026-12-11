@@ -13,7 +13,11 @@ The sign of the displacement points the target towards the source. The small len
 \subsection{From accelerations to orbits}
 For our benchmark, \file{initial_conditions.cpp} generates the star cluster's starting positions, velocities and masses with a pseudo-random generator. Its default seed is 42, so runs with the same body count start from the same cluster. The solar-system demo uses preset orbital radii and masses.
 
-In \file{Engine/src/common/simulation.cpp}, the shared CPU simulation loop calls the selected force function as soon as we create a \file{CpuSimulation}. It computes each body's starting acceleration from the positions and masses using the gravity equation above. We then advance time with leapfrog, also called \emph{kick--drift--kick},
+In \file{Engine/src/common/simulation.cpp}, the shared CPU simulation loop calls the selected force function as soon as we create a \file{CpuSimulation}. It computes each body's starting acceleration from the positions and masses using the gravity equation above.
+
+Leapfrog is a way to move the stars forward one time step at a time. It uses gravity to update their speeds and directions, then uses those changes to work out where the stars go. We chose it because we want to follow stars for many orbits. With a simple method like forward Euler, a star can slowly gain energy just because of how we do the calculation. Its orbit can then spiral outwards. With leapfrog and a small enough time step, the energy error usually goes up and down within a small range.\footnote{Jo Bovy, \href{https://galaxiesbook.org/chapters/I-03.-Orbits-in-Spherical-Mass-Distributions_5-Numerical-orbit-integration.html}{\emph{Dynamics and Astrophysics of Galaxies}, section on numerical orbit integration.}}
+
+In our code, each step has three parts. We change the velocity for half a step (the first kick), use that velocity to move the body for a full step (the drift), then finish the velocity update (the second kick). In the equations, \(n\) is the current step and \(\Delta t\) is how long it lasts.
 \begin{align*}
  \mathbf v_i^{n+1/2}&=\mathbf v_i^n+\tfrac{\Delta t}{2}\,\mathbf a_i^n ,
  & &\text{half kick}\\
@@ -22,7 +26,7 @@ In \file{Engine/src/common/simulation.cpp}, the shared CPU simulation loop calls
  \mathbf v_i^{n+1}&=\mathbf v_i^{n+1/2}+\tfrac{\Delta t}{2}\,\mathbf a_i^{n+1}.
  & &\text{half kick}
 \end{align*}
-We recompute gravity after all the bodies have moved. That acceleration finishes the current step and starts the next one. This gives us one new force evaluation per step after the initial evaluation.
+Once all the bodies have moved, we calculate gravity at their new positions. We use the result to finish this step and start the next one. That saves us from calculating gravity twice per step.
 
 We check the motion by tracking total energy \(E=K+U\). Here \(K\) is the kinetic energy of the moving bodies and \(U\) is their gravitational potential energy. We use the same softening length in both the acceleration and the energy calculation,
 \[
@@ -31,5 +35,3 @@ We check the motion by tracking total energy \(E=K+U\). Here \(K\) is the kineti
  {\sqrt{\|\mathbf r_j-\mathbf r_i\|^2+\varepsilon^2}} .
 \]
 The exact potential itself visits all pairs. How often we ask for this check matters, especially when testing a faster, approximate force calculation.
-
-We chose leapfrog because we want a star to stay on a plausible orbit over many steps. Forward Euler moves the star using only its velocity at the start of the step, which can make a bound orbit gain energy and spiral outwards. Leapfrog uses the half-step velocity. With a sufficiently small fixed step, its energy error typically oscillates over many orbits, and we still need only one new force calculation per step.\footnote{Jo Bovy, \href{https://galaxiesbook.org/chapters/I-03.-Orbits-in-Spherical-Mass-Distributions_5-Numerical-orbit-integration.html}{\emph{Dynamics and Astrophysics of Galaxies}, section on numerical orbit integration.}}

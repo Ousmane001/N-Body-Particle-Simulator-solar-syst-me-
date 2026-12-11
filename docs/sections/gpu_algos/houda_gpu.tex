@@ -6,12 +6,25 @@ In the coalesced tiled kernel, changing the block size changes the tile width to
 At a fixed block size, a wider tile needs more shared memory but covers the sources in fewer rounds. Comparing tile widths at the same \(N\) lets us study that trade-off without changing the number of target threads in a block.
 
 \subalgo{Use a whole block for one target}{gpu-block-reduction}
-This version changes what a thread is responsible for. One block owns a single target \(i\). Within each source tile, its threads split the sources and accumulate partial sums. They then place their three partial components in shared memory and reduce them in a tree. Thread zero writes the final vector for body \(i\). With four partial vectors, the reduction looks like this:
-\[
-  (s_0,s_1,s_2,s_3)
-  \ \longrightarrow\ (s_0+s_2,\ s_1+s_3)
-  \ \longrightarrow\ \mathbf a_i .
-\]
+This version changes what a thread is responsible for. One block owns a single target \(i\). Within each source tile, its threads split the sources and accumulate partial sums. They then place their three partial components in shared memory and reduce them in a tree. Thread zero writes the final vector for body \(i\). The diagram shows how a block with four threads adds up its results for one target. Each \(\mathbf s_k\) is the partial acceleration from the sources handled by thread \(k\).
+
+\begin{center}
+\begin{tikzpicture}[x=2.15cm,y=1cm,font=\small]
+\foreach \x/\idx in {0/0,1/2,2.4/1,3.4/3} {
+  \node[box,minimum width=1.65cm] (thread\idx) at (\x,0)
+    {Thread \idx\\\(\mathbf s_{\idx}\)};
+}
+\node[box] (left) at (.5,-1.55) {Thread 0\\\(\mathbf s_0+\mathbf s_2\)};
+\node[box] (right) at (2.9,-1.55) {Thread 1\\\(\mathbf s_1+\mathbf s_3\)};
+\node[box] (result) at (1.7,-3.1) {Thread 0 adds both sums\\and writes \(\mathbf a_i\)};
+\draw[patharrow] (thread0.south)--(left.north west);
+\draw[patharrow] (thread2.south)--(left.north east);
+\draw[patharrow] (thread1.south)--(right.north west);
+\draw[patharrow] (thread3.south)--(right.north east);
+\draw[patharrow] (left.south)--(result.north west);
+\draw[patharrow] (right.south)--(result.north east);
+\end{tikzpicture}
+\end{center}
 The implementation uses a power-of-two block size. It exposes parallelism inside a target, but adds synchronization. If the tile is much smaller than the block, some threads contribute zero. This makes the combination of tile and block size particularly important here.
 
 \subalgo{Keep the simulation on the device}{gpu-tiled-resident}

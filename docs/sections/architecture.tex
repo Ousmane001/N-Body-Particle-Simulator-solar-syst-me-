@@ -1,5 +1,5 @@
 \section{How the project fits together}
-The simulation lives in \file{Engine/}. We can run it from the terminal to measure execution time or from the browser to watch the bodies move. This tree shows the main folders and a selection of files. The CPU and GPU sections describe the individual algorithms.
+The simulation lives in \file{Engine/}. We can run it from the terminal to measure execution time or from the browser to watch the bodies move. The tree shows where each CPU and GPU algorithm lives. It also shows the main files they share.
 
 \begin{lstlisting}[basicstyle=\ttfamily\footnotesize,lineskip=-1pt]
 nbody-gpu/
@@ -19,10 +19,20 @@ nbody-gpu/
 |       |   \-- live.cpp
 |       |-- cpu/
 |       |   |-- naive.cpp
-|       |   \-- openmp.cpp
+|       |   |-- openmp.cpp
+|       |   |-- pairwise.cpp
+|       |   \-- separate_arrays.cpp
 |       \-- gpu/
+|           |-- barnes_hut.cu
+|           |-- block_reduction.cu
+|           |-- coalesced_tiled.cu
 |           |-- naive.cu
-|           \-- barnes_hut.cu
+|           |-- pairwise.cu
+|           |-- pairwise_tiled.cu
+|           |-- separate_arrays.cu
+|           |-- tiled_configurable.cu
+|           |-- tiled_resident.cu
+|           \-- warp_shuffle.cu
 |-- front/
 \-- scripts/
     |-- benchmark.sh

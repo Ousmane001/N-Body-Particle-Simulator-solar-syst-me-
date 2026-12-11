@@ -1,20 +1,56 @@
 \subsection{From body records to shared tiles}
 \subalgo{One GPU thread per body}{gpu-naive}
-We use CUDA to run a function, called a \emph{kernel}, on many GPU threads at once. Thread \(i\) reads body \(i\), loops over every source record, and writes one acceleration vector. Each thread writes to its own output slot. Compared with \texttt{cpu-naive}, many target loops can now run at once. The CPU still updates the positions and velocities. Each force call sends full body records to the GPU and brings accelerations back, so a short kernel can still have a noticeable transfer cost.
+\texttt{gpu-naive} uses the same gravity calculation as \texttt{cpu-naive}. Both use an array of \file{Body} objects. Each object holds the position, velocity and mass of one body. The CPU works through the targets one at a time. With CUDA, we run a function called a \emph{kernel} on many GPU threads at once. Thread \(i\) works on target \(i\), loops over every other body and writes its acceleration.
+
+The CPU still updates the positions and velocities. Each time we calculate gravity, we send the whole array of \file{Body} objects to the GPU and copy the accelerations back.
 
 \subalgo{Read coordinates from separate arrays}{gpu-separate-arrays}
-We keep one target per thread and store the coordinates and mass in four arrays. Neighbouring threads read neighbouring target coordinates and write neighbouring output components. The GPU can combine these accesses into fewer memory transactions. The GPU runs threads in groups of 32 called \emph{warps}. During the inner loop, the active threads in a warp request the same source index \(j\). This version reads sources from the main GPU memory, called global memory. Compared with the naive version, it also sends fewer input fields per force call.
+\texttt{gpu-separate-arrays} is the GPU version of \texttt{cpu-separate-arrays}. Both use separate arrays for \(x\), \(y\), \(z\) and mass, and both calculate gravity from every other body. On the GPU, each thread handles a different target at the same time.
+
+The diagram shows three threads reading the \(x\) coordinates of their targets. The \(y\) and \(z\) reads work the same way. These values sit next to each other in GPU memory, so the GPU can group the reads into fewer memory transactions. This is called \emph{memory coalescing}.
+
+\begin{center}
+\begin{tikzpicture}[x=1.75cm,y=.75cm,font=\small]
+\node[anchor=east] at (-.15,0) {\(x\) array};
+\foreach \idx in {0,1,2} {
+  \node[box] (thread\idx) at (\idx+.5,1.3) {Thread \idx};
+  \draw[fill=pale,draw=ink!60] (\idx,-.38) rectangle +(1,.76);
+  \node at (\idx+.5,0) {\(x_{\idx}\)};
+  \draw[patharrow] (thread\idx.south)--(\idx+.5,.39);
+}
+\draw[fill=pale,draw=ink!60] (3,-.38) rectangle +(1,.76);
+\node at (3.5,0) {\(\cdots\)};
+\end{tikzpicture}
+\end{center}
+
+The GPU runs threads in groups of 32 called \emph{warps}. Once the target coordinates are loaded, the threads in a warp loop over the sources. At each iteration, the threads that need source \(j\) read its coordinates and mass from the main GPU memory, called global memory. We send only the four input arrays to the GPU for this calculation.
 
 \subalgo{Load a tile once per block}{gpu-coalesced-tiled}
 CUDA groups threads into blocks. The threads in a block can all read and write a small area called shared memory. Together they load a batch of consecutive sources (a \emph{tile}) into this area, one source per thread. These adjacent loads are what we mean by \emph{coalesced}. Each thread waits until all the loads have finished. After this barrier, every target in the block uses all the sources in the tile. A second barrier lets the block safely reuse the space for the next tile. Here the number of sources in a tile equals the number of threads in the block.
 
+Here is one round for a block of four threads. Each source label stands for its \(x\), \(y\), \(z\) and mass values.
+
 \begin{center}
-\begin{tikzpicture}[node distance=7mm]
-\node[box] (g) {Global arrays\\sources \(j,\ldots,j+B-1\)};
-\node[box,right=of g] (s) {Shared memory\\one tile of \(B\) sources};
-\node[box,below=of s] (t) {\(B\) target threads\\each reads the whole tile};
-\draw[patharrow] (g)--(s);
-\draw[patharrow] (s)--(t);
+\begin{tikzpicture}[x=2.25cm,y=1cm,font=\small]
+\node[anchor=east,align=right] at (-.2,0) {Global\\memory};
+\node[anchor=east,align=right] at (-.2,-2.1) {Shared\\memory};
+\foreach \idx in {0,1,2,3} {
+  \draw[fill=mist,draw=ink!65] (\idx,-.33) rectangle +(1,.66);
+  \node at (\idx+.5,0) {Source \pgfmathparse{int(4+\idx)}\pgfmathresult};
+  \draw[fill=pale,draw=ink!65] (\idx,-2.43) rectangle +(1,.66);
+  \node at (\idx+.5,-2.1) {Slot \idx};
+  \draw[patharrow] (\idx+.5,-.33)--(\idx+.5,-1.77)
+    node[midway,fill=white,inner sep=3pt] {Thread \idx};
+  \node[box,minimum width=1.8cm] (target\idx) at (\idx+.5,-5.15) {Thread \idx\\target \idx};
+}
+\node[box] (reuse) at (2,-3.16) {All four slots are ready};
+\draw[patharrow] (2,-2.43)--(reuse.north);
+\draw[thick,draw=ink] (reuse.south)--(2,-4.05);
+\draw[thick,draw=ink] (.5,-4.05)--(3.5,-4.05);
+\foreach \idx in {0,1,2,3} {
+  \draw[patharrow] (\idx+.5,-4.05)--(target\idx.north);
+}
+\node[anchor=east,align=right] at (-.2,-4.05) {The whole\\tile};
 \end{tikzpicture}
 \end{center}
 For example, with 256 active threads a full tile supplies \(256\times256\) target--source visits from 256 loaded source records before we skip self-interactions. Against \texttt{gpu-separate-arrays}, we can test whether this reuse pays for the two barriers.
